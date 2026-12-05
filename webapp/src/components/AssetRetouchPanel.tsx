@@ -12,6 +12,7 @@ import { downloadBlob, downloadReport, saveReportWithReceipt, type ReportVaultRe
 import { MAX_RETOUCHES } from "../../shared/asset-capacity";
 import { lazy, Suspense, useEffect, useId, useRef, useState, type PointerEvent } from "react";
 import { AssetContrastReview } from "./AssetContrastReview";
+import { ArtistExchange } from "./ArtistExchange";
 import type { AssetEditableSource, AssetImage, AssetRecord } from "../../server/asset-store.mjs";
 
 const MeshPreview = lazy(() => import("./AssetMeshPreview").then(module => ({ default: module.AssetMeshPreview })));
@@ -529,7 +530,7 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
   record: AssetRecord;
   busy: boolean;
   run: (operation: () => Promise<void>) => Promise<void>;
-  mutate: (action: string, fields: object) => Promise<void>;
+  mutate: (action: string, fields: object, keepDraft?: boolean) => Promise<void>;
 }) {
   const draftKey = "ve-art-comment-drafts:" + JSON.stringify([project, record.id]);
   const [commentDrafts, setCommentDrafts] = useState(() => readCommentDrafts(draftKey));
@@ -650,6 +651,9 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
     setNotes("");
     setReviewed(false);
   };
+  useEffect(() => {
+    if (submittedVersion && !decisionAuthor && !notes && !editableFile) selectComparison(submittedVersion);
+  }, [submittedVersion]);
   function selectComparison(id: string, comparisonId = "") {
     setBaselineId(comparisonId);
     setReviewed(false);
@@ -683,6 +687,8 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
       </select></label>
       {submissionParent && <a className="btn" href={`data:${submissionParent.raster.mime};base64,${submissionParent.base64}`}
         download={submissionParent.name}>선택한 기준 시안 내려받기</a>}
+      {submissionParent && <ArtistExchange key={record.project + record.id + parentId + record.revision} record={record}
+        image={submissionParent} run={run} mutate={(action,fields) => mutate(action,fields,true)} full={retouches.length >= MAX_RETOUCHES} />}
       {parentMeshDecision?.decision === "rejected" && <p>기준 OBJ의 수정 요청 · {parentMeshDecision.author} · {parentMeshDecision.notes}</p>}
       {submissionFeedback && <p>기준 시안의 수정 요청 · {submissionFeedback}</p>}
       {submissionParent && !submissionParent.retouch && commentsFor(submissionParent)}

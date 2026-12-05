@@ -162,11 +162,13 @@ export function AssetPipelinePanel({ project, gallery,initialId,commentVersion,m
     try { await operation(); } catch (error) { if (alive.current) setError(error instanceof Error ? error.message : "에셋 처리 실패"); }
     finally { if (alive.current) setBusy(false); }
   };
-  const mutate = async (action: string, fields: object) => {
+  const [manualVersion, setManualVersion] = useState("");
+  const mutate = async (action: string, fields: object, keepDraft = false) => {
     const result = await request({ action, id: record?.id, revision: record?.revision, ...fields });
     if (!alive.current) return;
     if (action === "add-retouch" && !result.duplicate) {
       setFollowArchiveLink(false);
+      if (!keepDraft) setManualVersion(result.record.candidates.at(-1).id);
       setSubmittedRetouch(result.record.candidates.at(-1).id);
     }
     if (action === "add-image" || (action === "copy-gallery" && !file)) load(result.record, true);
@@ -299,7 +301,7 @@ export function AssetPipelinePanel({ project, gallery,initialId,commentVersion,m
         <label><input type="checkbox" checked={reviewed} disabled={!candidate} onChange={event => setReviewed(event.target.checked)} />선택 시안의 화면·사용 위치·참고 스타일·팔레트·라이선스 상태를 확인했습니다.</label>
         <button className="btn primary" disabled={!selectedCandidate || !!blockedReason || !reviewed || !notes.trim()} onClick={() => void run(() => mutate("approve", { candidateId: candidate, notes, author: decisionAuthor.trim() || undefined, confirmed: reviewed, styleReviewed: reviewed, acknowledgeLicense: reviewed }))}>검토한 시안 승인</button>
       </fieldset>}
-      {record.candidates.length > 0 && <AssetRetouchPanel submittedVersion={submittedRetouch} imageVersion={linkedImage} meshVersion={followArchiveLink && record.id===initialId?meshVersion:undefined} commentVersion={followArchiveLink && record.id===initialId?commentVersion:undefined} key={[record.id, submittedRetouch, linkedImage, meshVersion, commentVersion].join("/")} project={project} record={record} busy={busy} run={run} mutate={mutate} />}
+      {record.candidates.length > 0 && <AssetRetouchPanel submittedVersion={submittedRetouch} imageVersion={linkedImage} meshVersion={followArchiveLink && record.id===initialId?meshVersion:undefined} commentVersion={followArchiveLink && record.id===initialId?commentVersion:undefined} key={[record.id, manualVersion, imageVersion, meshVersion, commentVersion].join("/")} project={project} record={record} busy={busy} run={run} mutate={mutate} />}
       {record.candidates.some(candidate => candidate.retouch) && <AssetBuildEvidencePanel key={record.id + "/build-evidence/" + record.candidates.length} project={project} record={record} busy={busy} run={run} mutate={mutate} />}
       {record.prefabTarget && ["prepared", "applied"].includes(record.prefabTarget.stage ?? "") &&
         record.prefabTarget.candidateId !== record.approval?.candidateId &&

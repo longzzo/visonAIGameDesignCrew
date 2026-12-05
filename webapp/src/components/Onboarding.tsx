@@ -65,7 +65,7 @@ function BuildInfo({ update }: { update: UpdateState }) {
   return <details>
     <summary>설치본 식별 정보 · {info.id.slice(0, 12)}</summary>
     <p>앱 화면·내장 서버·템플릿과 주요 데스크톱 코드의 빌드 당시 지문입니다. 외부 미리보기와 원격 서버는 별도로 확인하세요. 설치 파일 전체 해시, 코드 서명, 사용권도 별도입니다.</p>
-    <textarea aria-label="설치본 식별 정보" className="knowledge-title" readOnly rows={7} value={description} onFocus={event => event.target.select()} />
+    <textarea aria-label="설치본 식별 정보" className="knowledge-title w-full" readOnly rows={12} value={description} onFocus={event => event.target.select()} />
     <button type="button" className="btn" onClick={async () => {
       try { await navigator.clipboard.writeText(description); setNotice("설치본 정보를 복사했습니다."); }
       catch { setNotice("위의 정보를 클릭하고 Ctrl+C를 누르세요."); }

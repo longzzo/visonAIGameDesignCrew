@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
+<title>Vision Engine · 아트 회신</title>
+<main>
+<h1>리터치 작업과 회신</h1>
+<p>이 도구는 파일을 서버로 보내지 않습니다. 창을 닫기 전에 회신을 저장하세요.</p>
+<label>1. 담당자가 보낸 요청 JSON <input id="request" type="file" accept=".json"></label>
+<section hidden id="work">
+<h2 id="title"></h2><p id="brief"></p><p id="fingerprint"></p>
+<img id="preview" alt="기준 시안" width="320"><p><a id="original">2. 기준 시안 내려받기</a></p>
+<fieldset><legend>3. 수정 후 회신</legend>
+<p><label>수정한 PNG·JPEG (4 MiB 이하) <input id="image" type="file" accept=".png,.jpg,.jpeg"></label></p>
+<p><label>담당자 <input id="artist" maxlength="160"></label></p>
+<p><label>이번 수정의 제작 방식 <select id="origin"><option value="unknown">확인 전</option><option value="human_made">사람이 수정</option><option value="mixed">AI와 사람이 함께 수정</option><option value="ai_generated">AI 생성</option></select></label></p>
+<p><label>수정 내용과 사용 도구 <textarea id="notes" rows="4" cols="42" maxlength="2000"></textarea></label></p>
+<button id="save">회신 JSON 저장</button>
+</fieldset></section>
+<p role="status" id="status"></p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+let job, link;
+async function hash(bytes) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2,"0")).join("");
+}
+async function execute(action) {
+  el("request").disabled = el("save").disabled = true;
+  el("status").textContent = "";
+  try { await action(); }
+  catch (error) { el("status").textContent = error instanceof SyntaxError ? "JSON 형식 오류" : error.message; }
+  finally { el("request").disabled = el("save").disabled = false; }
+}
+el("request").onchange = () => execute(async () => {
+  const file = el("request").files[0];
+  el("request").value = "";
+  if (!file) return;
+  if (job && !confirm("열린 요청과 입력한 회신을 닫을까요?")) return;
+  job = null; el("work").hidden = true;
+  if (link) URL.revokeObjectURL(link);
+  if (file.size > 6 * 1024 * 1024) throw Error("요청 파일이 너무 큽니다.");
+  const data = JSON.parse(await file.text());
+  if (data.kind !== "ve-art-request-1" || !["image/png","image/jpeg"].includes(data.mime)) throw Error("아트 요청을 선택하세요.");
+  const bytes = Uint8Array.from(atob(data.base64), c => c.charCodeAt(0));
+  const sha = await hash(bytes);
+  if (data.key.parent !== "image-"+sha) throw Error("기준 시안의 해시가 다릅니다.");
+  link = URL.createObjectURL(new Blob([bytes],{type:data.mime}));
+  el("preview").src = link;
+  await el("preview").decode();
+  el("original").href = link;
+  el("original").download = "base-"+sha.slice(0,12)+(data.mime==="image/png"?".png":".jpg");
+  el("title").textContent = data.title+" · 기준 시안 "+data.version;
+  el("brief").textContent = data.brief;
+  el("fingerprint").textContent = data.key.project+" · "+data.key.id+" · "+sha.slice(0,12);
+  el("image").value = el("artist").value = el("notes").value = "";
+  el("origin").value = "unknown";
+  const { project, id, spec, revision, parent } = data.key;
+  job = { project, id, spec, revision, parent }; el("work").hidden = false;
+});
+el("save").onclick = () => execute(async () => {
+  const file = el("image").files[0], artist = el("artist").value.trim(), notes = el("notes").value.trim(), origin = el("origin").value;
+  if (!job || !artist || !notes || !file || !/\.(png|jpe?g)$/i.test(file.name) || !file.size || file.size > 4194304)
+    throw Error("담당자, 수정 내용과 4 MiB 이하의 PNG·JPEG를 확인하세요.");
+  const bytes = new Uint8Array(await file.arrayBuffer()), sha = await hash(bytes);
+  if (job.parent === "image-"+sha) throw Error("기준 시안과 같은 파일입니다.");
+  let raw = "";
+  for (let i=0;i<bytes.length;i+=8192) raw += String.fromCharCode(...bytes.subarray(i,i+8192));
+  const reply = JSON.stringify({kind:"ve-art-reply-1",key:job,name:file.name,artist,notes,origin,sha,base64:btoa(raw)});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([reply],{type:"application/json"}));
+  a.download = "reply-"+sha.slice(0,12)+".json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  el("status").textContent = "저장한 파일에 수정 이미지와 입력 내용이 들어 있습니다. 담당자에게 전달하세요.";
+});
+</script>
+</html>
