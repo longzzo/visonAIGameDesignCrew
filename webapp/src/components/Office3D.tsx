@@ -1011,7 +1011,7 @@ function GuildQuestBoard() {
     <mesh position={[0, 2, 0]}><boxGeometry args={[3.2, 1.55, 0.25]} /><meshStandardMaterial color="#9e704c" /></mesh>
     <mesh position={[0, 2.85, 0]}><boxGeometry args={[3.55, 0.25, 0.62]} /><meshStandardMaterial color="#375e67" /></mesh>
     <Html center style={{ whiteSpace: "nowrap" }} position={[0, 2.05, 0.2]} distanceFactor={18} zIndexRange={[10, 0]}>
-      <button className="btn small" aria-label="길드 의뢰 게시판에서 목표 작업판 열기"
+      <button className="btn small guild-world" aria-label="길드 의뢰 게시판에서 목표 작업판 열기"
         onClick={() => window.dispatchEvent(new Event("ve:open-goal-board"))}>길드 의뢰 게시판</button>
     </Html>
   </group>;

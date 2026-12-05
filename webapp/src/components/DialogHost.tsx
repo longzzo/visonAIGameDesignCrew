@@ -30,10 +30,10 @@ export function DialogHost() {
       className="dialog-veil"
       onClick={(e) => e.target === e.currentTarget && cancel()}
       onKeyDown={(e) => {
-        if (e.key === "Escape") cancel();
+        if (e.key === "Escape") { e.stopPropagation(); if (!e.nativeEvent.isComposing && !e.repeat) cancel(); }
       }}
     >
-      <div className="dialog-box" role="dialog" aria-modal="true">
+      <div className="dialog-box" role="dialog" aria-modal="true" aria-label={req.title}>
         <div className="dialog-title">{req.title}</div>
         {req.message && <div className="dialog-message dim">{req.message}</div>}
         {req.kind === "prompt" && (

@@ -269,7 +269,7 @@ export function DocViewer() {
 
   return (
     <div className="doc-viewer" onClick={(e) => e.target === e.currentTarget && closeDocViewer()}>
-      <div className="doc-window">
+      <div className="doc-window" aria-label={tab==="reports"?"보고서함":tab==="art"?"아트 보관함":"프로젝트 문서"}>
         <div className="doc-head">
           <div className="doc-tabs">
             <button className={`doc-tab ${tab === "gdd" ? "on" : ""}`} onClick={() => openDocViewer("gdd")}>
@@ -345,7 +345,7 @@ export function DocViewer() {
           <div className="doc-split">
             <div className="doc-list">
               <label>보고서 검색<input className="onb-key" type="search" value={reportSearch}
-                placeholder={searchBody ? "본문에 포함된 단어" : "제목, 보고서 번호, 에셋 ID, 버전 또는 작성 담당자"} onChange={event => setReportSearch(event.target.value)} /></label>
+                placeholder={searchBody ? "본문에 포함된 단어" : "제목·번호·에셋·버전·담당자"} onChange={event => setReportSearch(event.target.value)} /></label>
               <label><input type="checkbox" checked={searchBody} onChange={event=>setSearchBody(event.target.checked)} />본문에서 검색</label>
               <div style={{ display: "flex", gap: 4, padding: "6px 8px" }}>
                 <button className={`btn tiny ${repFilter === "all" ? "primary" : ""}`} onClick={() => setRepFilter("all")}>
@@ -391,6 +391,7 @@ export function DocViewer() {
                 return (
                   <button
                     key={r.ts}
+                    aria-pressed={(reportPreview?.ts ?? pendingReport?.ts) === r.ts}
                     className={`doc-list-item ${(reportPreview?.ts ?? pendingReport?.ts) === r.ts ? "active" : ""}`}
                     onClick={() => void selectReport(r.ts, r.title)}
                   >

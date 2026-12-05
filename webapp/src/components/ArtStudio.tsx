@@ -46,16 +46,16 @@ export function ArtStudio({ onClose,target }: { onClose: () => void;target?:{pro
 
   return (
     <div className="doc-viewer" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="doc-window art-studio">
+      <div className="doc-window art-studio" aria-label={pipeline ? "에셋 대장" : "아트 스튜디오"}>
         <div className="doc-head">
           <div className="head-meta">
-            <div className="head-name">🖌️ 아트 스튜디오 — 아트 인턴</div>
+            <div className="head-name">{pipeline ? "에셋 대장" : "아트 스튜디오"}</div>
             <div className="head-role dim">
-              🖥️ 로컬 SD {connected ? "연결됨 ✓" : "미연결"} · ☁️ NVIDIA {nvidiaOk ? "사용 가능 ✓" : "키 없음"}
-              {connected ? ` (${artStatus?.url})` : ""}
+              {pipeline ? "원본 보관 · 리터치 · 승인 이력" : <>🖥️ 로컬 SD {connected ? "연결됨 ✓" : "미연결"} · ☁️ NVIDIA {nvidiaOk ? "사용 가능 ✓" : "키 없음"}
+              {connected ? ` (${artStatus?.url})` : ""}</>}
             </div>
           </div>
-          <button className="btn small" onClick={() => void checkArtStatus()}>
+          <button hidden={pipeline} className="btn small" onClick={() => void checkArtStatus()}>
             🔄 연결 확인
           </button>
           <button className="btn small" onClick={onClose} title="닫기 (Esc)">
@@ -63,7 +63,7 @@ export function ArtStudio({ onClose,target }: { onClose: () => void;target?:{pro
           </button>
         </div>
 
-        <div className="art-provider-bar"><button className={`btn ${pipeline ? "" : "primary"}`} onClick={() => setPipeline(false)}>컨셉 생성·갤러리</button><button className={`btn ${pipeline ? "primary" : ""}`} onClick={() => setPipeline(true)}>에셋 명세·시안 검토</button></div>
+        <div className="art-provider-bar"><button className={`btn ${pipeline ? "" : "primary"}`} aria-pressed={!pipeline} onClick={() => setPipeline(false)}>컨셉 생성·갤러리</button><button className={`btn ${pipeline ? "primary" : ""}`} aria-pressed={pipeline} onClick={() => setPipeline(true)}>에셋 명세·시안 검토</button></div>
         {pipeline ? <AssetPipelinePanel key={`${activeProject}/${target?.request||0}`} imageVersion={target?.project===activeProject?target.imageVersion:undefined} meshVersion={target?.project===activeProject?target.meshVersion:undefined} commentVersion={target?.project===activeProject?target.commentVersion:undefined} initialId={target?.project===activeProject?target.id:undefined} project={activeProject} gallery={artImages} /> : <>
         {/* 제공자 라우팅 선택 — 규제 소지 있는 아트는 로컬이 안전 */}
         <div className="art-provider-bar">

@@ -556,6 +556,7 @@ export function OfficeView() {
       <button className="os-abtn" onClick={() => openDocViewer("reports")} title="보고서함">
         📑 <span>보고서{reports.length > 0 ? ` ${reports.length}` : ""}</span>
       </button>
+      <button className="os-abtn guild-action" onClick={()=>window.dispatchEvent(new Event("ve:open-goal-board"))} title="길드 의뢰 게시판">목표</button>
       <span className="os-clock dim">
         {new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}
       </span>
@@ -775,9 +776,9 @@ export function OfficeView() {
               value={cmd}
               onChange={(e) => setCmd(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") submitCmd();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode!==229) submitCmd();
               }}
-              placeholder="임무를 입력하세요 — PM이 분석해 담당자에게 배정합니다"
+              aria-label="PM에게 작업 지시" placeholder="PM에게 작업 지시"
               disabled={orchRunning}
             />
             {orchRunning ? (

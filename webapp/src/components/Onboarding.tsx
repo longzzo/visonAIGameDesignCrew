@@ -425,6 +425,7 @@ export function Onboarding({ onClose, onLedger, initialPath = null }: { onClose:
     <div className="onb-backdrop">
       <div className="onb-card">
         <div className="onb-brand">
+          <button className="btn small" data-modal-close disabled={busy} onClick={onClose} title="설정을 바꾸지 않고 닫기 (Esc)">닫기</button>
           <span className="onb-logo">{path === "pc" ? "⚙️" : path === "keys" ? "🔐" : "🏢"}</span>
           <div>
             <div className="onb-title">{path === "pc" ? "Vision Engine 시스템 상태센터" : path === "keys" ? "AI·검색 키 연결" : "Vision Engine에 오신 걸 환영합니다"}</div>

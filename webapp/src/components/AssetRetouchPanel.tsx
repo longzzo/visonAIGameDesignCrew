@@ -109,7 +109,7 @@ function preview(record: AssetRecord, image: AssetImage, label: string) {
   return <figure className="m-0 min-w-0">
     <figcaption className="mb-2 break-words font-semibold">{label} · {version}
       {image.id === record.approval?.candidateId && label !== "현재 승인본" && " · 현재 승인본"}</figcaption>
-    <img className="block h-44 w-full bg-slate-500/15 object-contain" src={"data:" + image.raster.mime + ";base64," + image.base64} alt={label + " " + version} />
+    <img data-pixel={image.raster.width<=128 && image.raster.height<=128 ? "" : undefined} className="block h-44 w-full bg-slate-500/15 object-contain" src={"data:" + image.raster.mime + ";base64," + image.base64} alt={label + " " + version} />
     <p>{image.raster.width}×{image.raster.height} · {(image.retouch ? "리터치 · " : "") + origins[image.origin ?? "unknown"]}</p>
     <p>{alphaSummary(image.raster)}</p>
     <p>출처 {image.provenance.source || "미기록"} · {image.provenance.tool}</p>
@@ -173,7 +173,7 @@ function VersionComparison({ record, parent, selected, baseline, onBaseline, bus
       {alternatives.map(image => <option key={image.id} value={image.id}>{candidateLabel(record, image.id)}
         {image.id === parent.id && " · 제출 당시 기준"}{image.id === record.approval?.candidateId && " · 현재 승인본"}</option>)}
     </select></label>}
-    <div className="grid grid-cols-2 gap-4">{preview(record, baseline, baseline.id === parent.id ? "수정 전" : "비교 기준")}{preview(record, selected, "수정 후")}</div>
+    <div className="version-pair grid grid-cols-2 gap-4">{preview(record, baseline, baseline.id === parent.id ? "수정 전" : "비교 기준")}{preview(record, selected, "수정 후")}</div>
     {copies.length ? <details>
       <summary>선택한 리터치본의 Unity 전달 기록 · {copies.length}회</summary>
       <ol>{copies.slice().reverse().map((copy, index) => <li key={index}>

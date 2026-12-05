@@ -122,7 +122,7 @@ export function SubscriptionAllocation({ onClose, focusAgent }: { onClose: () =>
     <div className="doc-window mcp-panel" role="dialog" aria-modal="true" aria-label="모델 자동 배치와 실제 실행">
       <div className="doc-head">
         <div className="head-meta"><div className="head-name">모델 자동 배치 · 실제 실행</div><div className="head-role">로그인 확인과 실행 성공을 따로 표시합니다.</div></div>
-        <button className="btn small" onClick={onClose}>닫기</button>
+        <button className="btn small" data-modal-close onClick={onClose}>닫기</button>
       </div>
       <div className="mcp-body">
         {notice && <p role="status">{notice}</p>}

@@ -2487,3 +2487,344 @@ svg.block.max-w-none { max-width: none; }
   height: auto;
   max-height: 20rem;
 }
+
+/* Vision Engine Tailwind utilities from index.html */
+/*! tailwindcss v4.3.1 | MIT License | https://tailwindcss.com */
+@layer properties;
+.\[--accent-2\:\#c1b1ff\] {
+  --accent-2: #c1b1ff;
+}
+.\[--accent\:\#ac9dff\] {
+  --accent: #ac9dff;
+}
+.\[--text-dim\:\#c0cce0\] {
+  --text-dim: #c0cce0;
+}
+.\[--text-mute\:\#b0bbce\] {
+  --text-mute: #b0bbce;
+}
+.\[\&_\.art-studio_button\[hidden\]\]\:hidden\! {
+  & .art-studio button[hidden] {
+    display: none !important;
+  }
+}
+.\[\&_\.dialog-box\]\:\[overflow-wrap\:anywhere\] {
+  & .dialog-box {
+    overflow-wrap: anywhere;
+  }
+}
+.max-\[700px\]\:\[\&_\.doc-body\]\:px-\[12px\] {
+  @media (width < 700px) {
+    & .doc-body {
+      padding-inline: 12px;
+    }
+  }
+}
+.\[\&_\.doc-head\]\:flex-wrap {
+  & .doc-head {
+    flex-wrap: wrap;
+  }
+}
+.max-\[700px\]\:\[\&_\.doc-head\]\:px-\[10px\] {
+  @media (width < 700px) {
+    & .doc-head {
+      padding-inline: 10px;
+    }
+  }
+}
+.\[\&_\.doc-head_\.btn\]\:min-h-\[32px\] {
+  & .doc-head .btn {
+    min-height: 32px;
+  }
+}
+.\[\&_\.doc-item-title\]\:text-\[14px\] {
+  & .doc-item-title {
+    font-size: 14px;
+  }
+}
+.\[\&_\.doc-list-item\.active\]\:\[box-shadow\:inset_3px_0_\#ac9dff\] {
+  & .doc-list-item.active {
+    box-shadow: inset 3px 0 #ac9dff;
+  }
+}
+.\[\&_\.doc-tab\]\:min-h-\[32px\] {
+  & .doc-tab {
+    min-height: 32px;
+  }
+}
+.\[\&_\.doc-tab\]\:font-\[600\] {
+  & .doc-tab {
+    --tw-font-weight: 600;
+    font-weight: 600;
+  }
+}
+.max-\[700px\]\:\[\&_\.doc-tab\]\:px-\[8px\] {
+  @media (width < 700px) {
+    & .doc-tab {
+      padding-inline: 8px;
+    }
+  }
+}
+.\[\&_\.doc-tab\.on\]\:bg-\[\#373361\] {
+  & .doc-tab.on {
+    background-color: #373361;
+  }
+}
+.\[\&_\.doc-tabs\]\:flex-wrap {
+  & .doc-tabs {
+    flex-wrap: wrap;
+  }
+}
+.max-\[700px\]\:\[\&_\.doc-tabs\]\:basis-full {
+  @media (width < 700px) {
+    & .doc-tabs {
+      flex-basis: 100%;
+    }
+  }
+}
+.\[\&_\.doc-window\]\:\[overflow-wrap\:anywhere\] {
+  & .doc-window {
+    overflow-wrap: anywhere;
+  }
+}
+.\[\&_\.doc-window_\:is\(input\,textarea\,select\)\]\:min-w-\[0px\] {
+  & .doc-window :is(input,textarea,select) {
+    min-width: 0px;
+  }
+}
+.\[\&_\.doc-window_fieldset\]\:min-w-\[0px\] {
+  & .doc-window fieldset {
+    min-width: 0px;
+  }
+}
+.\[\&_\.doc-window_select\]\:max-w-full {
+  & .doc-window select {
+    max-width: 100%;
+  }
+}
+.min-\[901px\]\:\[\&_\.guild-action\]\:hidden {
+  @media (width >= 901px) {
+    & .guild-action {
+      display: none;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.guild-world\]\:hidden\! {
+  @media (width < 901px) {
+    & .guild-world {
+      display: none !important;
+    }
+  }
+}
+.\[\&_\.main-panel_\.gdd-main\]\:flex {
+  & .main-panel .gdd-main {
+    display: flex;
+  }
+}
+.max-\[901px\]\:\[\&_\.os-bottom\]\:bottom-\[8px\] {
+  @media (width < 901px) {
+    & .os-bottom {
+      bottom: 8px;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-bottom\]\:w-\[calc\(100\%-24px\)\] {
+  @media (width < 901px) {
+    & .os-bottom {
+      width: calc(100% - 24px);
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-chip\]\:shrink-0 {
+  @media (width < 901px) {
+    & .os-chip {
+      flex-shrink: 0;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-chips\]\:\[scrollbar-width\:thin\] {
+  @media (width < 901px) {
+    & .os-chips {
+      scrollbar-width: thin;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-chips\]\:flex-nowrap {
+  @media (width < 901px) {
+    & .os-chips {
+      flex-wrap: nowrap;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-chips\]\:justify-start {
+  @media (width < 901px) {
+    & .os-chips {
+      justify-content: flex-start;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-chips\]\:overflow-x-auto {
+  @media (width < 901px) {
+    & .os-chips {
+      overflow-x: auto;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-clock\]\:hidden {
+  @media (width < 901px) {
+    & .os-clock {
+      display: none;
+    }
+  }
+}
+.\[\&_\.os-cmd_input\]\:min-w-\[0px\] {
+  & .os-cmd input {
+    min-width: 0px;
+  }
+}
+.max-\[901px\]\:\[\&_\.os-cmd-ctx\]\:hidden {
+  @media (width < 901px) {
+    & .os-cmd-ctx {
+      display: none;
+    }
+  }
+}
+.max-\[901px\]\:\[\&_\.os-zone\]\:shrink-0 {
+  @media (width < 901px) {
+    & .os-zone {
+      flex-shrink: 0;
+    }
+  }
+}
+.\[\&_\.version-pair\]\:grid {
+  & .version-pair {
+    display: grid;
+  }
+}
+.\[\&_\.version-pair\]\:grid-cols-2 {
+  & .version-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.\[\&_\.version-pair\]\:gap-\[12px\] {
+  & .version-pair {
+    gap: 12px;
+  }
+}
+.\[\&_\.version-pair\]\:gap-y-\[0px\] {
+  & .version-pair {
+    row-gap: 0px;
+  }
+}
+.\[\&_\.version-pair\]\:break-keep {
+  & .version-pair {
+    word-break: keep-all;
+  }
+}
+.\[\&_\.version-pair_figcaption\]\:pb-\[8px\] {
+  & .version-pair figcaption {
+    padding-bottom: 8px;
+  }
+}
+.\[\&_\.version-pair_figcaption\]\:font-\[700\] {
+  & .version-pair figcaption {
+    --tw-font-weight: 700;
+    font-weight: 700;
+  }
+}
+.\[\&_\.version-pair_figure\]\:row-span-6 {
+  & .version-pair figure {
+    grid-row: span 6 / span 6;
+  }
+}
+.\[\&_\.version-pair_figure\]\:m-\[0px\] {
+  & .version-pair figure {
+    margin: 0px;
+  }
+}
+.\[\&_\.version-pair_figure\]\:grid {
+  & .version-pair figure {
+    display: grid;
+  }
+}
+.\[\&_\.version-pair_figure\]\:min-w-\[0px\] {
+  & .version-pair figure {
+    min-width: 0px;
+  }
+}
+.\[\&_\.version-pair_figure\]\:grid-rows-subgrid {
+  & .version-pair figure {
+    grid-template-rows: subgrid;
+  }
+}
+.\[\&_\.version-pair_img\]\:h-\[clamp\(125px\,24vw\,280px\)\] {
+  & .version-pair img {
+    height: clamp(125px, 24vw, 280px);
+  }
+}
+.\[\&_\.version-pair_img\]\:w-full {
+  & .version-pair img {
+    width: 100%;
+  }
+}
+.\[\&_\.version-pair_img\]\:rounded-\[8px\] {
+  & .version-pair img {
+    border-radius: 8px;
+  }
+}
+.\[\&_\.version-pair_img\]\:bg-\[\#28344c\] {
+  & .version-pair img {
+    background-color: #28344c;
+  }
+}
+.\[\&_\.version-pair_img\]\:object-contain {
+  & .version-pair img {
+    object-fit: contain;
+  }
+}
+.\[\&_\.version-pair_img\[data-pixel\]\]\:\[image-rendering\:pixelated\] {
+  & .version-pair img[data-pixel] {
+    image-rendering: pixelated;
+  }
+}
+.\[\&_\.version-pair_p\]\:my-\[6px\] {
+  & .version-pair p {
+    margin-block: 6px;
+  }
+}
+.\[\&_\.view-tabs_button\.active\]\:\[box-shadow\:inset_0_-2px_\#ac9dff\] {
+  & .view-tabs button.active {
+    box-shadow: inset 0 -2px #ac9dff;
+  }
+}
+.\[\&_\:focus-visible\]\:\[outline\:2px_solid_\#70e4ff\]\! {
+  & :focus-visible {
+    outline: 2px solid #70e4ff !important;
+  }
+}
+.\[\&_\:focus-visible\]\:\[outline-offset\:-2px\]\! {
+  & :focus-visible {
+    outline-offset: -2px !important;
+  }
+}
+.\[\&_\:is\(\.btn\.primary\,\.o3d-pop-btn\.primary\,\.floor-badge\,\.os-badge\)\]\:text-\[\#16132c\]\! {
+  & :is(.btn.primary,.o3d-pop-btn.primary,.floor-badge,.os-badge) {
+    color: #16132c !important;
+  }
+}
+.\[\&_dialog_\.dialog-box\]\:max-w-full {
+  & dialog .dialog-box {
+    max-width: 100%;
+  }
+}
+@property --tw-font-weight {
+  syntax: "*";
+  inherits: false;
+}
+@layer properties {
+  @supports ((-webkit-hyphens: none) and (not (margin-trim: inline))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
+    *, ::before, ::after, ::backdrop {
+      --tw-font-weight: initial;
+    }
+  }
+}
