@@ -1558,6 +1558,14 @@ export function Office3D({
   const innerRef = useRef<CamApi>({});
   const camApi = camRef ?? innerRef;
   const officeTheme = useVE((s) => s.officeTheme);
+  const covered = useVE(s => !!(s.artStudioOpen || s.docViewer));
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const sync = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
   // 테마: day/night 직접 선택 외에는 시간 기반 자동
   const [, retick] = useState(0);
   useEffect(() => {
@@ -1584,6 +1592,7 @@ export function Office3D({
   return (
     <div className="office3d-wrap studio">
       <Canvas
+        frameloop={hidden || covered ? "never" : "always"}
         dpr={[1, 1.5]}
         shadows="soft"
         camera={{ position: DEFAULT_CAM.pos, fov: 46 }}
