@@ -284,23 +284,30 @@ function hasProjects(root) {
 function migratePackagedDataIfEmpty(studio) {
   if (!app.isPackaged || process.env.VE_SKIP_DATA_MIGRATION === "1" || hasProjects(desktopDataRoot())) return null;
   const cfg = loadConfig();
-  const candidates = [
-    cfg.repoDir,
-    process.env.VE_REPO,
-    "D:\\Claude\\vision-engine\\vision-engine",
-    path.join(os.homedir(), "vision-engine"),
-  ].filter(Boolean).map((value) => path.resolve(value));
-  const source = candidates.find((root) => root !== studio.root && hasProjects(root));
-  if (!source) return null;
+  const selected = process.env.VE_REPO || cfg.repoDir;
+  if (typeof selected !== "string" || !path.isAbsolute(selected) || !hasProjects(selected)) return null;
+  const source = fs.realpathSync(selected);
+  if (source === studio.root) return null;
   const target = desktopDataRoot();
+  const dest = path.join(target, "workspace");
+  if (fs.existsSync(dest)) return null;
   fs.mkdirSync(target, { recursive: true });
-  fs.cpSync(path.join(source, "workspace"), path.join(target, "workspace"), {
-    recursive: true, force: false, errorOnExist: false, preserveTimestamps: true,
-  });
+  const pending = fs.mkdtempSync(path.join(target,".migration-"));
+  try {
+    fs.cpSync(path.join(source, "workspace"), path.join(pending,"workspace"), {
+      recursive: true, force: false, errorOnExist: true, preserveTimestamps: true,
+      filter(file) {
+        if (fs.lstatSync(file).isSymbolicLink()) throw Error("연결된 폴더나 파일은 자동 이전할 수 없습니다.");
+        return true;
+      }
+    });
+    if (fs.existsSync(dest)) return null;
+    fs.renameSync(path.join(pending,"workspace"),dest);
+  } finally { fs.rmSync(pending,{recursive:true,force:true}); }
   const copied = ["workspace"];
-  for (const name of ["custom-agents.json", "agent-growth.json", "unity.local.json", "notion.json", "notion-map.json", "naver.json"]) {
+  for (const name of ["custom-agents.json", "agent-growth.json"]) {
     const from = path.join(source, "config", name);
-    if (!fs.existsSync(from)) continue;
+    if (!fs.existsSync(from) || fs.realpathSync.native(from)!==from || !fs.lstatSync(from).isFile()) continue;
     const to = path.join(target, "config", name);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     if (!fs.existsSync(to)) { fs.copyFileSync(from, to); copied.push(`config/${name}`); }
@@ -577,7 +584,6 @@ function findWebappDir() {
     cfg.repoDir && path.join(cfg.repoDir, "webapp"),
     process.env.VE_REPO && path.join(process.env.VE_REPO, "webapp"),
     path.resolve(__dirname, "..", "webapp"),
-    "D:\\Claude\\vision-engine\\vision-engine\\webapp",
     path.join(os.homedir(), "vision-engine", "webapp"),
   ].filter(Boolean);
   for (const dir of candidates) {

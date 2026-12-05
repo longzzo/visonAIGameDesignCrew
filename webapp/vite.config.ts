@@ -987,8 +987,7 @@ const AGENT_NAMES_KO: Record<string, string> = {
 
 /**
  * 볼트 위치 결정: VE_VAULT_DIR 환경변수 → 옵시디안 앱에 등록된 볼트(최근 열람)
- * → 기본 생성 위치 D:\ObsidianVault. 요청마다 재평가하므로 나중에 옵시디안에서
- * 다른 볼트를 열면 자동으로 따라간다.
+ * 등록한 볼트가 없으면 로컬 체크포인트만 유지한다.
  */
 function resolveVault(): string | null {
   const env = process.env.VE_VAULT_DIR;
@@ -1003,8 +1002,7 @@ function resolveVault(): string | null {
   } catch {
     /* 설정 파싱 실패 시 기본 경로로 */
   }
-  const fallback = "D:\\ObsidianVault";
-  return fs.existsSync(fallback) ? fallback : null;
+  return null;
 }
 
 /** frontmatter의 tags/agents만 관심 있는 경량 파서 (인라인·블록 리스트 지원) */

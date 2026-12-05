@@ -38,11 +38,16 @@ function walkFiles(dir, out = []) {
 function secretScan(file, displayName, suppliedContent = null) {
   const forbiddenName = /(^|[\\/])(?:\.env(?:\.[^\\/]+)?|auth-profiles\.json|credentials\.json|openclaw\.sqlite)$/i;
   if (forbiddenName.test(displayName)) secretFindings.push(`${displayName}: 배포 금지 파일명`);
-  const textExtensions = new Set([".csv", ".html", ".js", ".json", ".md", ".mjs", ".txt", ".yaml", ".yml"]);
+  const textExtensions = new Set([".cjs", ".map", ".csv", ".html", ".js", ".json", ".md", ".mjs", ".txt", ".yaml", ".yml"]);
   if (!textExtensions.has(path.extname(displayName).toLowerCase())) return;
   const content = suppliedContent ?? (file ? fs.readFileSync(file) : null);
-  if (!content || content.length > 2 * 1024 * 1024) return;
+  if (!content) return;
   const text = content.toString("utf-8");
+  const pathText = displayName.endsWith("/design-intel/data/stacks/avalonia.csv")
+    ? text.replace('C:\\Users\\data\\config.json', '') : text;
+  if (/\b[A-Z]:[\\/]+(?:Users[\\/]+(?!Public[\\/])[^\\/\s"<>]+[\\/]|[^"'\s]{0,150}vision-engine[\\/]+vision-engine\b|ObsidianVault\b)/i.test(pathText)) {
+    secretFindings.push(displayName + ": 사용자·개발 PC 절대 경로");
+  }
   const patterns = [
     /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
     /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/,
@@ -143,7 +148,7 @@ for (const directory of ["dist", "dist-server"]) {
     }
   }
 }
-for (const directory of ["legal", "vision-engine/agents", "vision-engine/config", "vision-engine/scripts", "vision-engine/templates", "vision-engine/webapp/assets", "vision-engine/webapp/dist", "vision-engine/webapp/dist-server", "vision-engine/webapp/public"]) {
+for (const directory of ["legal", "vision-engine/agents", "vision-engine/config", "vision-engine/scripts", "vision-engine/templates", "vision-engine/webapp/assets", "vision-engine/webapp/dist", "vision-engine/webapp/dist-server", "vision-engine/webapp/server", "vision-engine/webapp/public"]) {
   const base = path.join(resources, ...directory.split("/"));
   for (const file of walkFiles(base)) secretScan(file, path.relative(unpacked, file).replaceAll("\\", "/"));
 }
