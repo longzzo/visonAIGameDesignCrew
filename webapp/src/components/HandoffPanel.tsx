@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { downloadBlob, downloadReport } from "../lib/reports";
 import { HandoffAnalysisPanel } from "./HandoffAnalysisPanel";
+import { HandoffCoverage } from "./HandoffCoverage";
 import { HandoffImagePanel } from "./HandoffImagePanel";
 import { HandoffLockPanel } from "./HandoffLockPanel";
 import { HandoffLinkPanel } from "./HandoffLinkPanel";
@@ -223,6 +224,16 @@ export function HandoffPanel({ project, onGoalSeed }: { project: string; onGoalS
       <HandoffImagePanel key={`images-${record.id}`} record={record} disabled={busy || dirty || analysisBusy || recoveryBusy || record.analysis?.status === "running"} onRecord={loadRecord} onBusy={setImageBusy} />
       <HandoffAnalysisPanel key={record.id} record={record} disabled={busy || dirty || imageBusy || recoveryBusy} onRecord={loadRecord} onBusy={setAnalysisBusy} />
       {dirty && <p className="dim">수정 중인 초안을 저장한 뒤 다른 자료를 열거나 AI 분석을 시작하세요.</p>}
+      <HandoffCoverage key={"coverage-"+record.id} record={record} items={items} selected={selected} disabled={!!locked}
+        restore={({messageId,line,text})=>{
+          const id = "item-"+crypto.randomUUID();
+          const value = text.trim();
+          setItems(current=>[{id,kind:"proposal",key:"",text:value.length>4000?"":value,
+            source:{messageId,line},evidence:"unverified"},...current]);
+          setDirty(true); setReview(null); setReviewed(false);
+          setMessage("첫 항목에 출처를 추가했습니다. 내용과 종류를 확인하고 초안을 저장하세요.");
+          requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('textarea[aria-label="'+id+' 내용"]')?.focus());
+        }} />
       <fieldset className="knowledge-form" disabled={locked || record.status === "approved"}>
         {items.map((item, index) => <div className="knowledge-form" key={item.id}>
           <label><input type="checkbox" checked={selected.includes(item.id)} onChange={e => setSelected(values => e.target.checked ? [...values, item.id] : values.filter(id => id !== item.id))} />승인할 항목 선택 · {item.id} · 근거 미검증</label>
