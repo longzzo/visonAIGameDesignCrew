@@ -6,6 +6,47 @@ const valid = /^models\/gemini-[a-zA-Z0-9.-]{1,100}$/;
 class Notice extends Error {}
 const refuse = message => {throw new Notice(message)};
 
+// Protect the payload without depending on Chromium's delayed Local State write.
+function windowsKeyStorage(legacy){
+  const prefix=Buffer.from("VE-DPAPI-1\0");
+  const root=process.env.SystemRoot;
+  const exe=root&&path.isAbsolute(root)?path.join(root,"System32","WindowsPowerShell","v1.0","powershell.exe"):null;
+  const protect=(data,operation)=>new Promise((resolve,reject)=>{
+    const fail=()=>reject(new Notice("Windows 계정 보호 저장소를 열지 못했습니다. 같은 계정으로 로그인했는지 확인하세요."));
+    if(!exe||process.platform!=="win32"||data.length>16384)return fail();
+    const command="$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;"+
+      "$m=[IO.MemoryStream]::new();[Console]::OpenStandardInput().CopyTo($m);"+
+      "$b=[Security.Cryptography.ProtectedData]::"+operation+"($m.ToArray(),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);"+
+      "[Console]::OpenStandardOutput().Write($b,0,$b.Length)";
+    // The process arguments and environment never carry the personal key.
+    const child=require("node:child_process").execFile(exe,["-NoLogo","-NoProfile","-NonInteractive","-Command",command],
+      {windowsHide:true,encoding:"buffer",timeout:10000,maxBuffer:16384,cwd:path.dirname(exe),
+        env:{SystemRoot:root,WINDIR:root,PATH:path.dirname(exe),PSModulePath:path.join(path.dirname(exe),"Modules"),
+          USERPROFILE:process.env.USERPROFILE,APPDATA:process.env.APPDATA,LOCALAPPDATA:process.env.LOCALAPPDATA,
+          TEMP:process.env.TEMP,TMP:process.env.TMP}},
+      (err,out)=>err||!out.length?fail():resolve(out));
+    child.stdin.on("error",fail);
+    child.stdin.end(data);
+  });
+  return {
+    isEncryptionAvailable:()=>process.platform==="win32"&&!!exe,
+    async encryptString(key){
+      const raw=Buffer.from(key);
+      const encrypted=await protect(raw,"Protect");
+      if(encrypted.includes(raw)||!(await protect(encrypted,"Unprotect")).equals(raw))
+        refuse("암호화 결과를 확인할 수 없어 기존 키를 유지했습니다.");
+      return Buffer.concat([prefix,encrypted]);
+    },
+    async decryptString(data){
+      if(!data.subarray(0,prefix.length).equals(prefix)){
+        try{return legacy.decryptString(data)}
+        catch{refuse("이전 버전의 키를 열지 못했습니다. 같은 Windows 계정에서 키를 다시 등록하세요.")}
+      }
+      return (await protect(data.subarray(prefix.length),"Unprotect")).toString("utf8");
+    }
+  };
+}
+
 function partsOf(input) {
   const {prompt,files}=input;
   if(typeof prompt!=="string"||!prompt.trim()||prompt.length>16000||!Array.isArray(files)||files.length>4)
@@ -42,7 +83,7 @@ function createGemini({directory,storage,confirm,send=fetch}){
         if(typeof body.key!=="string"||!/^[!-~]{16,512}$/.test(body.key))refuse("키에 공백이 없는지 확인하세요.");
         const tmp=file+"."+crypto.randomUUID()+".tmp";
         try {
-          fs.writeFileSync(tmp,storage.encryptString(body.key),{flag:"wx",mode:0o600,flush:true});
+          fs.writeFileSync(tmp,await storage.encryptString(body.key),{flag:"wx",mode:0o600,flush:true});
           fs.renameSync(tmp,file);
         }finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp)}
         catalog.clear();catalogKey="";return {saved:true};
@@ -50,7 +91,7 @@ function createGemini({directory,storage,confirm,send=fetch}){
       if(!saved)refuse("먼저 이 PC에 Gemini API 키를 등록하세요.");
       const encrypted=fs.readFileSync(file);
       const fingerprint=crypto.createHash("sha256").update(encrypted).digest("hex");
-      const key=storage.decryptString(encrypted);
+      const key=await storage.decryptString(encrypted);
       const query=async (suffix,payload)=>{
         const r=await send(base+suffix,{headers:{"x-goog-api-key":key,...(payload?{"Content-Type":"application/json"}:{})},
           method:payload?"POST":"GET",body:payload?JSON.stringify(payload):undefined,redirect:"error",signal:AbortSignal.timeout(90000)});
@@ -84,30 +125,36 @@ function createGemini({directory,storage,confirm,send=fetch}){
   };
 }
 function createNvidiaVault({directory,storage}){
+  let saving=false;
   const file=()=>path.join(directory(),"nvidia-personal.bin");
   const ready=()=>process.platform==="win32"&&storage.isEncryptionAvailable();
   return {
-    read(){
+    async read(){
       if(!ready())throw new Error("보호 저장소 사용 불가");
-      return storage.decryptString(fs.readFileSync(file()));
+      const data=fs.readFileSync(file());
+      const key=await storage.decryptString(data);
+      if(!fs.readFileSync(file()).equals(data))throw new Error("키가 변경됐습니다.");
+      return key;
     },
-    manage(body){
+    async manage(body){
       try{
         const name=file();
+        if(saving&&body.action!=="status")return {error:"개인 키가 저장되는 중입니다."};
         if(body.action==="remove"){
           if(fs.existsSync(name))fs.unlinkSync(name);
         }else if(body.action==="save"){
           if(!ready())return {error:"Windows 보호 저장소를 사용할 수 없습니다."};
           if(typeof body.key!=="string"||!/^[!-~]{16,512}$/.test(body.key))return {error:"공백 없이 키를 입력하세요."};
           const tmp=name+"."+crypto.randomUUID()+".tmp";
+          saving=true;
           try{
-            fs.writeFileSync(tmp,storage.encryptString(body.key),{mode:0o600,flag:"wx",flush:true});
+            fs.writeFileSync(tmp,await storage.encryptString(body.key),{mode:0o600,flag:"wx",flush:true});
             fs.renameSync(tmp,name);
-          }finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp)}
+          }finally{saving=false;if(fs.existsSync(tmp))fs.unlinkSync(tmp)}
         }else if(body.action!=="status")return {error:"지원하지 않는 작업입니다."};
         return {saved:fs.existsSync(name)};
       }catch{return {error:"개인 키 저장소에 접근할 수 없습니다."}}
     }
   };
 }
-module.exports={createGemini,createNvidiaVault};
+module.exports={createGemini,createNvidiaVault,windowsKeyStorage};

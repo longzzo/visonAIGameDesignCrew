@@ -66,7 +66,7 @@ function PersonalNim({refresh}:{refresh:()=>Promise<void>}){
       {saved&&<button className="btn small" type="button" disabled={busy} onClick={()=>remove?manage("remove"):setRemove(true)}>{remove?"이 PC에서 삭제 확인":"개인 키 삭제"}</button>}
       {remove&&<button type="button" disabled={busy} onClick={()=>setRemove(false)}>취소</button>}
     </div>
-    <p className="onb-p dim">역할별 자동 배정의 API 목록에서 ‘개인 NVIDIA’를 선택해 허용하세요. 공개 자료 평가에 동의한 간단한 요청만 전송합니다. 삭제해도 이미 보낸 요청은 취소되지 않습니다.</p>
+    <p className="onb-p dim">역할별 자동 배정의 API 목록에서 ‘개인 NVIDIA’를 선택해 허용하세요. 공개 자료 평가에 동의한 간단한 요청만 전송합니다. 키가 열리지 않으면 같은 Windows 계정에서 다시 등록하세요. 삭제해도 이미 보낸 요청은 취소되지 않습니다.</p>
     {error&&<p role="alert">{error}</p>}
   </section>
 }

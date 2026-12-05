@@ -1090,11 +1090,11 @@ async function startLocalServer(foreground) {
       pipeRuntimeDiagnostics(serverChild);
       serverChild.on("error", (type, location) => console.warn("⚠️ 내장 런타임 기동 실패:", type, location));
       const child = serverChild;
-      child.on("message",msg=>{
+      child.on("message",async msg=>{
         if(child!==serverChild||msg?.channel!=="ve:nim-key"||typeof msg.id!=="string")return;
-        const reply={channel:msg.channel,id:msg.id,...nimVault.manage({action:"status"})};
+        const reply={channel:msg.channel,id:msg.id,...await nimVault.manage({action:"status"})};
         if(msg.read===true&&reply.saved){
-          try{reply.key=nimVault.read()}catch{reply.saved=false}
+          try{reply.key=await nimVault.read()}catch{reply.saved=false}
         }
         try{child.postMessage(reply)}catch{}
       });
@@ -1484,8 +1484,9 @@ function handleTrusted(channel, handler, { allowSettings = false } = {}) {
   });
 }
 
+const keyStorage=require("./gemini.cjs").windowsKeyStorage(require("electron").safeStorage);
 const nimVault=require("./gemini.cjs").createNvidiaVault({
-  directory:()=>app.getPath("userData"),storage:require("electron").safeStorage,
+  directory:()=>app.getPath("userData"),storage:keyStorage,
 });
 handleTrusted("ve:nvidiaKey",(event,body)=>{
   if(event.sender!==win?.webContents||event.senderFrame!==event.sender.mainFrame)
@@ -1493,7 +1494,7 @@ handleTrusted("ve:nvidiaKey",(event,body)=>{
   return nimVault.manage(body);
 });
 const gemini = require("./gemini.cjs").createGemini({
-  directory:()=>app.getPath("userData"),storage:require("electron").safeStorage,
+  directory:()=>app.getPath("userData"),storage:keyStorage,
   confirm:async(model,prompt,files)=>(await dialog.showMessageBox(win,{
     type:"question",buttons:["취소","Google에 1회 전송"],defaultId:0,cancelId:0,
     title:"Gemini API · 외부 전송 확인",message:model+" · 첨부 "+files+"개",

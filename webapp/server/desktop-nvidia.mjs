@@ -10,7 +10,7 @@ export function requestDesktopNvidia(read=false){
       resolve({saved:data.saved===true,...(read&&data.key?{key:data.key}:{})});
     };
     const receive=({data})=>{if(data?.channel==="ve:nim-key"&&data.id===id)finish(data)};
-    const timer=setTimeout(()=>finish({}),2500);
+    const timer=setTimeout(()=>finish({}),read?12000:2500);
     port.on("message",receive);
     try{port.postMessage({channel:"ve:nim-key",id,read})}catch{finish({})}
   });
