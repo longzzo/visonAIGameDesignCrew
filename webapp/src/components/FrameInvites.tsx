@@ -30,7 +30,7 @@ export function FrameInvites({
   onGuestPoint: (value: GuestPoint | null) => void;
   busy: boolean;
   run: (fn: () => Promise<void>) => Promise<void>;
-  preview: (file: File) => Promise<void>;
+  preview: (file: File, inviteId?: string) => Promise<void>;
 }) {
   const [items, setItems] = useState<Invite[]>([]);
   const [history,setHistory]=useState<(Invite & {createdAt:number;revokedAt?:number;active:boolean})[]>([]);
@@ -273,7 +273,7 @@ export function FrameInvites({
                       new File(
                         [JSON.stringify(item.reply)],
                         item.label + ".json"
-                      )
+                      ), item.inviteId
                     )
                   )
                 }

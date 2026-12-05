@@ -330,7 +330,7 @@ ${event.notes}`) : []),
         "화면 위치 (가로, 세로) · " + position,
         "검토자 · " + review.author,
         "의견 · " + review.notes,
-        ...(review.replySource ? ["파일 답장을 가져온 사람 · " + review.replySource.acceptedBy] : []),
+        ...(review.replySource ? [(review.replySource.invite ? "초대 " + review.replySource.invite.id + " · 답장을 가져온 사람 · " : "파일 답장을 가져온 사람 · ") + review.replySource.acceptedBy] : []),
         ...(resolution ? ["처리자 · " + resolution.author, "처리 근거 · " + resolution.notes,
           "후속 비교 기록 · " + (followUp || "미연결")] : []),
       ]), "");

@@ -147,6 +147,9 @@ function validate(record, project, id) {
       if (!/^review-[0-9a-f-]{36}$/.test(review.id) || ids.has(review.id)
         || review.buildGuid !== frame.buildGuid || !validReviewTime(review.at)
         || !reviewAuthor(review.author) || !reviewText(review.notes)) fail("프레임 주석이 손상되었습니다.");
+      const invite = review.replySource?.invite;
+      if (invite !== undefined && (typeof invite?.id !== "string" || !/^[a-f0-9-]{36}$/.test(invite.id) ||
+          typeof invite.label !== "string" || !invite.label.trim() || invite.label.length>60)) fail("초대 출처가 손상됐습니다.");
       if (review.replySource !== undefined && (!/^[0-9a-f]{64}$/.test(review.replySource?.packetKey ?? "") || !reviewAuthor(review.replySource.acceptedBy))) {
         fail("돌려받은 주석의 가져오기 근거가 손상되었습니다.");
       }
@@ -563,8 +566,20 @@ export function frameInbox(project, id, evidenceId, change) {
   return change ? locked(project, access) : access();
 }
 
+function checkInviteReply(project, id, input, prepared) {
+  if (input.inviteId === undefined) return {};
+  const saved = frameInbox(project, id, input.evidenceId).find(row => row.inviteId === input.inviteId);
+  if (!saved || !/^[a-f0-9-]{36}$/.test(saved.inviteId) || !saved.label.trim() || saved.label.length > 60 ||
+      JSON.stringify(saved.reply) !== JSON.stringify(input.reply))
+    fail("초대와 수신한 답장이 다릅니다. 수신함에서 다시 열어 주세요.");
+  const invite = { id: saved.inviteId, label: saved.label };
+  prepared.previewKey = sha(JSON.stringify([prepared.previewKey, invite]));
+  return { invite };
+}
+
 export function previewAssetFrameReply(project, id, input) {
   const prepared = checkFrameReply(readAsset(project, id), input);
+  checkInviteReply(project, id, input, prepared);
   const newIds = new Set(prepared.pending.map(item => item.id));
   return { previewKey: prepared.previewKey, reviews: prepared.reviews.map(item => ({ ...item, duplicate: !newIds.has(item.id) })) };
 }
@@ -573,8 +588,9 @@ export function importAssetFrameReply(project, id, input) {
   return locked(project, () => {
     const record = readAsset(project, id);
     const prepared = checkFrameReply(record, input);
+    const provenance = checkInviteReply(project, id, input, prepared);
     if (input?.previewKey !== prepared.previewKey) fail("같은 답장 파일을 미리 본 뒤 가져오세요.");
-    return appendFrameReviews(record, prepared.pending, { packetKey: prepared.packetKey, acceptedBy: reviewAuthor(input.acceptedBy) });
+    return appendFrameReviews(record, prepared.pending, { ...provenance, packetKey: prepared.packetKey, acceptedBy: reviewAuthor(input.acceptedBy) });
   });
 }
 

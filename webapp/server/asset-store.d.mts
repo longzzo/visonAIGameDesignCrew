@@ -30,7 +30,7 @@ export interface AssetFrameReview {
   author: string;
   notes: string;
   at: number;
-  replySource?: { packetKey: string; acceptedBy: string };
+  replySource?: { invite?: {id:string;label:string}; packetKey: string; acceptedBy: string };
   resolution?: { author: string; notes: string; followUpEvidenceId: string | null; at: number };
 }
 export interface AssetRecord { frameReviews?: AssetFrameReview[]; buildEvidence?: AssetBuildEvidence[]; editableSources?: AssetEditableSource[]; unitySettings?: AssetUnitySettingsEvidence[] }

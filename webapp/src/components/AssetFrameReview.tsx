@@ -56,7 +56,7 @@ export function AssetFrameReview({ endpoint, evidence, labels, related, names, o
   function clearResolution(id: string) {
     setResolutionDrafts(previous => { const remaining = { ...previous }; delete remaining[id]; return remaining; });
   }
-  const [reply, setReply] = useState<{ name: string; raw: unknown; preview: ReplyPreview } | null>(null);
+  const [reply, setReply] = useState<{ name: string; inviteId?:string; raw: unknown; preview: ReplyPreview } | null>(null);
   const [acceptedBy, setAcceptedBy] = useState("");
   const pending = useRef<{ serialized: string; id: string } | null>(null);
 
@@ -122,21 +122,21 @@ export function AssetFrameReview({ endpoint, evidence, labels, related, names, o
     await mutate("resolve-frame-review", { evidenceId: evidence.id, reviewId: active.id, author, notes: response, followUpEvidenceId: followUp || null });
     clearResolution(active.id);
   };
-  const previewReply = async (file: File) => {
+  const previewReply = async (file: File, inviteId?:string) => {
     setReply(null);
     if (file.size > 128 * 1024) throw new Error("답장 JSON은 128 KiB 이하여야 합니다.");
     let raw: unknown;
     try { raw = JSON.parse(await file.text()); }
     catch { throw new Error("올바른 답장 JSON 파일을 선택하세요."); }
     const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "preview-frame-reply", evidenceId: evidence.id, reply: raw }) });
+      body: JSON.stringify({ action: "preview-frame-reply", evidenceId: evidence.id, inviteId, reply: raw }) });
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || "검토 답장을 읽지 못했습니다.");
-    setReply({ name: file.name, raw, preview: data.preview });
+    setReply({ name: file.name, inviteId, raw, preview: data.preview });
   };
   const importReply = async () => {
     if (!reply || !acceptedBy.trim()) return;
-    await mutate("import-frame-reply", { evidenceId: evidence.id, reply: reply.raw, previewKey: reply.preview.previewKey, acceptedBy: acceptedBy.trim() });
+    await mutate("import-frame-reply", { evidenceId: evidence.id, reply: reply.raw, inviteId:reply.inviteId, previewKey: reply.preview.previewKey, acceptedBy: acceptedBy.trim() });
     setReply(null);
   };
 
@@ -239,6 +239,7 @@ export function AssetFrameReview({ endpoint, evidence, labels, related, names, o
         onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void run(() => previewReply(file)); }} /></label>
       {reply && <fieldset className="knowledge-form" disabled={busy}>
         <legend>답장 주석 미리보기</legend>
+        {reply.inviteId && <p>초대 {reply.inviteId.slice(0,8)} · 초대 이름과 식별자가 대장에 남습니다. 작성자 이름은 본인 기입입니다.</p>}
         <p>{reply.name} · {reply.preview.reviews.length}건</p>
         <ul>{reply.preview.reviews.map(item => <li key={item.id}>
           {item.variant} · {percent(item.x)}, {percent(item.y)} · {item.author} · {item.duplicate ? "이미 저장됨" : "새 주석"}
@@ -280,7 +281,7 @@ export function AssetFrameReview({ endpoint, evidence, labels, related, names, o
           pin?.focus({ preventScroll: true });
           pin?.scrollIntoView({ block: "center", inline: "nearest" });
         }}>캡처에서 주석 위치 보기</button>
-        {active.replySource && <p>파일 답장 · 가져온 사람 {active.replySource.acceptedBy}</p>}
+        {active.replySource && <p>{active.replySource.invite ? "초대 답장 · "+active.replySource.invite.label+" · "+active.replySource.invite.id.slice(0,8) : "파일 답장 또는 초대 미기록"} · 가져온 사람 {active.replySource.acceptedBy}</p>}
         <p style={{ whiteSpace: "pre-wrap" }}>{active.notes}</p>
         {active.resolution ? <>
           <p style={{ whiteSpace: "pre-wrap" }}>처리 · {active.resolution.author} · {active.resolution.notes}</p>
