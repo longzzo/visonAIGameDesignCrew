@@ -2,6 +2,8 @@
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("veDesktop", {
+  nvidiaKey: input => ipcRenderer.invoke("ve:nvidiaKey",input),
+  geminiReview: (input) => ipcRenderer.invoke("ve:geminiReview", input),
   getConfig: () => ipcRenderer.invoke("ve:getConfig"),
   openReplay: () => ipcRenderer.invoke("ve:openReplay"),
   connectionInfo: (url) => ipcRenderer.invoke("ve:connectionInfo", url),

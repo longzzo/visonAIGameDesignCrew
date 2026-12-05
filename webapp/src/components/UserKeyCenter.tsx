@@ -38,6 +38,39 @@ const PROVIDERS: Array<{
   },
 ];
 
+type ManageKey=(input:{action:string;key?:string})=>Promise<{saved?:boolean;error?:string}>;
+const personalKey=(globalThis as {veDesktop?:{nvidiaKey?:ManageKey}}).veDesktop?.nvidiaKey;
+function PersonalNim({refresh}:{refresh:()=>Promise<void>}){
+  const [saved,setSaved]=useState<boolean>();
+  const [key,setKey]=useState("");
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [remove,setRemove]=useState(false);
+  async function manage(action:string){
+    setBusy(true);setError("");
+    try{
+      const r=await personalKey!({action,...(action==="save"?{key:key.trim()}:{})});
+      if(r.error){setError(r.error);return}
+      setSaved(r.saved);setKey("");setRemove(false);
+      if(action!=="status")await refresh();
+    }catch{setError("Windows 개인 저장소를 확인하세요.")}
+    finally{setBusy(false)}
+  }
+  useEffect(()=>{void manage("status")},[]);
+  return <section className="onb-ready min-w-0" aria-label="개인 NVIDIA 키">
+    <b>개인 NVIDIA · {saved===undefined?"상태 미확인":saved?"저장됨 · 응답 미확인":"미등록"}</b>
+    <p className="onb-p dim">build.nvidia.com에서 키와 평가 조건을 확인하세요. 이 Windows 계정에 암호화해 보관합니다. 팀의 OpenClaw 키와 이미지 생성 설정은 바뀌지 않습니다.</p>
+    <input type="password" aria-label="개인 NVIDIA 키 입력" autoComplete="off" className="onb-key w-full min-w-0" placeholder="이 프로필에서 사용할 NVIDIA 키" value={key} disabled={busy||remove} maxLength={512} onChange={e=>setKey(e.target.value)}/>
+    <div className="flex flex-wrap gap-2">
+      <button className="btn small" type="button" disabled={busy||remove||!key.trim()} onClick={()=>manage("save")}>{saved?"개인 키 교체":"개인 키 저장"}</button>
+      {saved&&<button className="btn small" type="button" disabled={busy} onClick={()=>remove?manage("remove"):setRemove(true)}>{remove?"이 PC에서 삭제 확인":"개인 키 삭제"}</button>}
+      {remove&&<button type="button" disabled={busy} onClick={()=>setRemove(false)}>취소</button>}
+    </div>
+    <p className="onb-p dim">역할별 자동 배정의 API 목록에서 ‘개인 NVIDIA’를 선택해 허용하세요. 공개 자료 평가에 동의한 간단한 요청만 전송합니다. 삭제해도 이미 보낸 요청은 취소되지 않습니다.</p>
+    {error&&<p role="alert">{error}</p>}
+  </section>
+}
+
 export function UserKeyCenter({ onNotice }: { onNotice?: (message: string) => void }) {
   const [models, setModels] = useState<ModelsInfo | null>(null);
   const [brave, setBrave] = useState(false);
@@ -101,10 +134,11 @@ export function UserKeyCenter({ onNotice }: { onNotice?: (message: string) => vo
       <div className="onb-ready-grid">
         <div className="onb-ready ok">
           <b>🖥️ 로컬 Ollama · 키 불필요</b>
-          <p className="onb-p dim">기본 권장 경로입니다. 모델과 입력 데이터가 내 PC 안에서 처리됩니다.</p>
-          <span className="onb-tag ok">무료 · 오프라인 · 기본값</span>
+          <p className="onb-p dim">간단한 작업에 선택할 수 있습니다. 모델과 입력 데이터가 내 PC 안에서 처리됩니다.</p>
+          <span className="onb-tag ok">오프라인 · 선택</span>
         </div>
         {PROVIDERS.map((provider) => {
+          if(provider.id==="nvidia"&&personalKey)return <PersonalNim key="personal" refresh={refresh}/>;
           const ready = configured(provider.id);
           const value = values[provider.id];
           return (

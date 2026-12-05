@@ -109,7 +109,7 @@ if (fs.existsSync(appAsar)) {
   if (!contents.some((entry) => entry.replaceAll("\\", "/").replace(/^\/+/, "") === "update-backup.cjs")) errors.push("app.asar에 업데이트 전 백업 모듈이 포함되지 않음");
   const mainSource = extractFile(appAsar, "main.cjs").toString("utf-8");
   const preloadSource = extractFile(appAsar, "preload.cjs").toString("utf-8");
-  for (const name of ["main.cjs", "preload.cjs", "settings.html"]) {
+  for (const name of ["main.cjs", "gemini.cjs", "preload.cjs", "settings.html"]) {
     if (!extractFile(appAsar, name).equals(fs.readFileSync(path.join(desktop, name)))) {
       errors.push(`app.asar가 현재 소스와 다름: ${name}`);
     }

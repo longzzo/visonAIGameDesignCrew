@@ -1855,7 +1855,9 @@ function isLocalReq(req: any): boolean {
 }
 
 /** 공식 OpenClaw CLI로 게이트웨이 재시작 — 구형 설치만 예약 작업으로 폴백한다. */
+import {requestDesktopNvidia} from "./server/desktop-nvidia.mjs";
 function restartGateway(): void {
+  if(process.env.VE_SKIP_OPENCLAW_GATEWAY==="1")return;
   const legacy = () => spawn("schtasks", ["/Run", "/TN", "OpenClaw Gateway"], { shell: false, windowsHide: true });
   const entry = findOpenclawEntry();
   const nodeRuntime = findNodeRuntime();
@@ -5124,6 +5126,7 @@ function modelsApiPlugin(): Plugin {
                 github: hasProviderKey(cfg, "github"),
                 nvidia: hasProviderKey(cfg, "nvidia"),
               };
+              const personalNim=runtime==="subscription"&&(await requestDesktopNvidia()).saved;
               const options: { id: string; label: string; note?: string }[] = [{
                 id: "subscription/auto",
                 label: "역할별 자동 배정",
@@ -5152,6 +5155,10 @@ function modelsApiPlugin(): Plugin {
                   }
                   options.push({ id, ...(MODEL_LABELS[id] ?? { label: m.name ?? m.id }) });
                 }
+              }
+              if(personalNim){
+                providers.nvidia=true;
+                options.push({id:"nvidia/personal/nvidia/nemotron-3-super-120b-a12b",label:"개인 NVIDIA · Nemotron 3 Super",note:"공개 자료 평가 전용 · 응답 미확인"});
               }
               // 지금 배정된 모델이 내려갔다면 반드시 알린다 — 이게 없으면 증상이 "게이트웨이 끊김"으로만 보인다.
               const retiredSet = new Set(retired);

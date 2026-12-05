@@ -1090,6 +1090,14 @@ async function startLocalServer(foreground) {
       pipeRuntimeDiagnostics(serverChild);
       serverChild.on("error", (type, location) => console.warn("⚠️ 내장 런타임 기동 실패:", type, location));
       const child = serverChild;
+      child.on("message",msg=>{
+        if(child!==serverChild||msg?.channel!=="ve:nim-key"||typeof msg.id!=="string")return;
+        const reply={channel:msg.channel,id:msg.id,...nimVault.manage({action:"status"})};
+        if(msg.read===true&&reply.saved){
+          try{reply.key=nimVault.read()}catch{reply.saved=false}
+        }
+        try{child.postMessage(reply)}catch{}
+      });
       child.on("exit", (code) => {
         console.warn(`⚠️ 내장 런타임 종료: code=${code}, quitting=${quitting}`);
         if (serverChild !== child) return;
@@ -1475,6 +1483,28 @@ function handleTrusted(channel, handler, { allowSettings = false } = {}) {
     return handler(event, ...args);
   });
 }
+
+const nimVault=require("./gemini.cjs").createNvidiaVault({
+  directory:()=>app.getPath("userData"),storage:require("electron").safeStorage,
+});
+handleTrusted("ve:nvidiaKey",(event,body)=>{
+  if(event.sender!==win?.webContents||event.senderFrame!==event.sender.mainFrame)
+    throw new Error("로컬 기본 화면에서만 사용할 수 있습니다.");
+  return nimVault.manage(body);
+});
+const gemini = require("./gemini.cjs").createGemini({
+  directory:()=>app.getPath("userData"),storage:require("electron").safeStorage,
+  confirm:async(model,prompt,files)=>(await dialog.showMessageBox(win,{
+    type:"question",buttons:["취소","Google에 1회 전송"],defaultId:0,cancelId:0,
+    title:"Gemini API · 외부 전송 확인",message:model+" · 첨부 "+files+"개",
+    detail:"요청과 첨부 원본이 전송됩니다. 계정에 따라 과금되거나 제품 개선에 사용될 수 있습니다. 승인받은 자료만 보내세요.\n\n"+prompt.slice(0,300)
+  })).response===1,
+});
+handleTrusted("ve:geminiReview",(event,body)=>{
+  if(event.sender!==win?.webContents || event.senderFrame!==event.sender.mainFrame)
+    throw new Error("로컬 앱의 기본 화면에서만 사용할 수 있습니다.");
+  return gemini(body);
+});
 
 /* 설정 화면 및 로컬 Studio 전용 IPC */
 handleTrusted("ve:getConfig", () => loadConfig(), { allowSettings: true });

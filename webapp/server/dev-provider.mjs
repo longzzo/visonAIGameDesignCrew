@@ -1,3 +1,4 @@
+import {requestDesktopNvidia} from "./desktop-nvidia.mjs";
 // 개발 실행 어댑터 — Codex SDK 또는 OpenAI 호환 제공자 + MCP 도구 루프로 실제 코드에 관여.
 // 제공자 전용 하드코딩 없이 모델 접두사로 OpenClaw 설정의 provider를 찾아 호출하고,
 // 모델이 tool_calls를 내면 MCP 허브로 실행해 결과를 되먹인다 (에이전틱 루프).
@@ -659,12 +660,24 @@ async function runTextApi({ agentId, task, signal, model, direct = false, degrad
   const reason = direct ? (fallback ? "구독 사용 불가 · 공개 평가 자료 NVIDIA 대체" : "공개 평가 자료 · NVIDIA 직접 배정") : "사용자가 허용한 외부 API 대체";
   return observeSubscriptionRun({ agentId, provider: providerId, requestedModel: model, permission: "text-only", fallback, reason, effort: "" }, async () => {
     if (signal?.aborted) throw new Error("AI 작업이 중단되었습니다.");
-    const cfg = readCfg();
-    const provider = resolveProvider(model, cfg);
-    const configured = cfg.models.providers[providerId];
-    if (!configured.models?.some(item => item.id === provider.modelId)) throw new Error("등록되지 않은 대체 API 모델입니다.");
-    if (direct && (providerId !== "nvidia" || provider.baseUrl !== "https://integrate.api.nvidia.com/v1" || configured.api === "ollama")) throw new Error("NVIDIA 공식 평가 API 주소를 설정하세요.");
-    const key = provider.key || await resolveOpenClawSecretInput(configured.apiKey, cfg);
+    let provider, key;
+    if(model.startsWith("nvidia/personal/")){
+      if(!direct)throw new Error("개인 키는 공개 자료 평가 전용입니다.");
+      const modelId=model.slice("nvidia/personal/".length);
+      if(!/^[a-z0-9][a-z0-9._-]*[/][a-z0-9][a-z0-9._-]*$/i.test(modelId))throw new Error("모델 ID를 확인하세요.");
+      provider={modelId,baseUrl:"https://integrate.api.nvidia.com/v1"};
+      const stored=await requestDesktopNvidia(true);
+      if(!stored.saved||!stored.key)throw new Error("개인 키를 확인하세요.");
+      key=stored.key;
+    }else{
+      const cfg = readCfg();
+      provider = resolveProvider(model, cfg);
+      const configured = cfg.models.providers[providerId];
+      if (!configured.models?.some(item => item.id === provider.modelId)) throw new Error("등록되지 않은 대체 API 모델입니다.");
+      if (direct && (providerId !== "nvidia" || provider.baseUrl !== "https://integrate.api.nvidia.com/v1" || configured.api === "ollama")) throw new Error("NVIDIA 공식 평가 API 주소를 설정하세요.");
+      key = provider.key || await resolveOpenClawSecretInput(configured.apiKey, cfg);
+    }
+    if(task.includes(key))throw new Error("키를 요청에 포함할 수 없습니다.");
     if (!key.trim() || /\{\{|\$\{/.test(key)) throw new Error("등록한 API 키를 확인하세요.");
     const response = await fetch(`${provider.baseUrl}/chat/completions`, {
       method: "POST", ...(direct ? { redirect: "error" } : {}), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
@@ -680,6 +693,7 @@ async function runTextApi({ agentId, task, signal, model, direct = false, degrad
     const final = typeof content === "string" ? content.trim() :
       Array.isArray(content) && content.every(part => part?.type === "text" && typeof part.text === "string")
         ? content.map(part => part.text).join("").trim() : "";
+    if(final.includes(key)||JSON.stringify(body).includes(key))throw new Error("안전하지 않은 응답입니다.");
     if (!final || body?.choices?.[0]?.finish_reason !== "stop") throw new Error("외부 API가 완료된 본문을 반환하지 않았습니다.");
     return { ok: !degraded, degraded, engine: direct ? "nvidia-api-direct" : `${providerId}-api-fallback`, model, actualModel: body.model || null,
       usage: body.usage || null, fallback, final: direct ? final : `> 외부 API 대체 실행 · ${model}${degraded ? " · 구현 미완료: 제안만 생성" : ""}\n\n${final}` };

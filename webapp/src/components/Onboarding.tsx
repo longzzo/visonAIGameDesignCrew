@@ -479,7 +479,7 @@ export function Onboarding({ onClose, onLedger, initialPath = null }: { onClose:
                 </div>
               </button>
             </div>
-            <button className="onb-skip" onClick={() => setPath("keys")}>🔐 GitHub·NVIDIA·Brave 키 직접 관리</button>
+            <button className="onb-skip" onClick={() => setPath("keys")}>🔐 Gemini·GitHub·NVIDIA·Brave 키 직접 관리</button>
           </>
         )}
 
@@ -549,7 +549,8 @@ export function Onboarding({ onClose, onLedger, initialPath = null }: { onClose:
                     : "미연결 · 구독 사용에는 필요하지 않습니다."}</span>
                   {!ready.ollama.recommendedInstalled && <button className="btn tiny" onClick={() => void pullRecommendedModel()}>추천 모델 받기</button>}
                 </div>
-                <UserKeyCenter onNotice={setMsg} />
+                <button className="btn" onClick={()=>window.dispatchEvent(new Event("ve:gemini"))}>Gemini 키 관리 · 이미지와 문서 검토</button>
+            <UserKeyCenter onNotice={setMsg} />
                 </details>
                 <div className={`onb-ready ${ready.codex.workdir.exists && ready.codex.workdir.writable ? "ok" : "warn"}`}>
                   <b>{ready.codex.workdir.exists && ready.codex.workdir.writable ? "✅" : "⚠️"} 구독 AI 작업 폴더</b>
@@ -623,9 +624,10 @@ export function Onboarding({ onClose, onLedger, initialPath = null }: { onClose:
         {path === "keys" && (
           <>
             <p className="onb-p dim">
-              Vision Engine은 공용 키를 포함하지 않습니다. 키는 이 PC에서 사용자가 직접 입력하고 OpenClaw 보호 저장소로 전달합니다.
+              Vision Engine은 공용 키를 포함하지 않습니다. Windows 앱의 개인 NVIDIA·Gemini 키는 이 계정으로 암호화합니다. OpenClaw용 키는 별도로 등록합니다.
               등록된 원문은 화면·프로젝트·진단 보고서에 다시 표시하지 않습니다.
             </p>
+            <button className="btn" onClick={()=>window.dispatchEvent(new Event("ve:gemini"))}>Gemini 키 관리 · 이미지와 문서 검토</button>
             <UserKeyCenter onNotice={setMsg} />
             {msg && <div className="onb-msg">{msg}</div>}
             <div className="onb-actions">

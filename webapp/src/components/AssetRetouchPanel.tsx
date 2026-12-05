@@ -174,6 +174,9 @@ function VersionComparison({ record, parent, selected, baseline, onBaseline, bus
         {image.id === parent.id && " · 제출 당시 기준"}{image.id === record.approval?.candidateId && " · 현재 승인본"}</option>)}
     </select></label>}
     <div className="version-pair grid grid-cols-2 gap-4">{preview(record, baseline, baseline.id === parent.id ? "수정 전" : "비교 기준")}{preview(record, selected, "수정 후")}</div>
+    <button type="button" className="btn small" onClick={()=>window.dispatchEvent(new CustomEvent("ve:gemini",{
+      detail:[baseline,selected].map(image=>({name:candidateLabel(record,image.id),mime:image.raster.mime,data:image.base64}))
+    }))}>두 시안 Gemini 검토 준비</button>
     {copies.length ? <details>
       <summary>선택한 리터치본의 Unity 전달 기록 · {copies.length}회</summary>
       <ol>{copies.slice().reverse().map((copy, index) => <li key={index}>

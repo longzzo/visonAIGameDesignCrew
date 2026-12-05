@@ -286,6 +286,7 @@ export function TopBar({onLedger}:{onLedger:()=>void}) {
     ...pages.map(([id,label,hint]):[string,()=>void]=>[label+" · "+hint,()=>switchView(id)]),
     ["목표 · 완료 감독과 검증 기록",()=>{setGoalTarget(undefined);setGoalOpen(true)}],
     ["시스템 · AI 연결과 백업",()=>window.dispatchEvent(new CustomEvent("ve:open-readiness"))],
+    ["Gemini · 이미지와 문서 검토",()=>window.dispatchEvent(new Event("ve:gemini"))],
     ["게임 제작 스킬 · MCP 도구 서버",()=>setMcpOpen(true)],
     ["승인 대기 · "+pendingApprovals+"건",()=>setApprovalsOpen(true)],
     ["사용량 · 비용",()=>setUsageOpen(true)],

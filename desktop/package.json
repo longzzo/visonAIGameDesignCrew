@@ -1,6 +1,6 @@
 {
   "name": "vision-engine-desktop",
-  "version": "4.5.143",
+  "version": "4.5.145",
   "private": true,
   "description": "Vision Engine — 게임 개발 멀티에이전트 스튜디오 (데스크톱 셸)",
   "author": "Vision Engine",
@@ -49,6 +49,7 @@
       "build-identity.json",
       "main.cjs",
       "replay.cjs",
+      "gemini.cjs",
       "preload.cjs",
       "update-backup.cjs",
       "settings.html",

@@ -7,6 +7,7 @@ import { DialogHost } from "./components/DialogHost";
 import { GoalActivity } from "./components/GoalActivity";
 import { AssetActivity } from "./components/AssetActivity";
 import { listProjects } from "./lib/gdd";
+import { GeminiReview } from "./components/GeminiReview";
 import { validAssetTarget } from "./lib/asset-activity";
 import { uiAlert, uiConfirm } from "./lib/dialog";
 
@@ -179,6 +180,7 @@ export default function App() {
           setArtStudioOpen(true);
         }
       }} />
+      <GeminiReview />
       <GoalActivity />
       <AssetActivity />
       {conn !== "connected" && conn !== "idle" && <ConnBanner />}

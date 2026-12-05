@@ -387,7 +387,7 @@ export function Sidebar() {
                       </select>
                     </label>
                     <label><input type="checkbox" checked={subscriptionDraft.apiFallbackEnabled} disabled={switching || !subscriptionDraft.apiFallbackModel}
-                      onChange={event => setSubscriptionDraft(draft => ({ ...draft, apiFallbackEnabled: event.target.checked }))} /> 구독·로컬 사용 불가 시 선택한 API로 자동 전환 허용</label>
+                      onChange={event => setSubscriptionDraft(draft => ({ ...draft, apiFallbackEnabled: event.target.checked }))} /> {subscriptionDraft.apiFallbackModel.startsWith("nvidia/personal/") ? "공개 자료 평가에 개인 NVIDIA 사용 허용 · 요청마다 확인" : "구독·로컬 사용 불가 시 선택한 API로 자동 전환 허용"}</label>
                     <small className="dim">외부 API는 별도 비용이 발생할 수 있고 요청·컨텍스트가 해당 제공자로 전송됩니다. 호출당 출력은 최대 2,048토큰이며 금액 한도는 아닙니다. 파일 구현은 하지 않습니다.</small>
                     <button className="btn small" onClick={() => void onSaveSubscriptionSettings()} disabled={!subscriptionDirty || switching}>
                       {switching ? "저장 중…" : subscriptionDirty ? "✅ 구독 설정 저장" : "저장됨"}
@@ -423,7 +423,7 @@ export function Sidebar() {
                 </button>
               </details>}
               <button className="btn small" onClick={() => window.dispatchEvent(new CustomEvent("ve:open-api-keys"))} title="사용자가 GitHub Models·NVIDIA·Brave 키를 직접 입력하고 보호 저장소에 등록합니다">
-                🔐 AI·검색 키 관리 ({Number(models.providers.github) + Number(models.providers.nvidia) + Number(braveOk)}/3)
+                🔐 AI·검색 키 관리 {braveOk ? "· 검색 등록됨" : ""}
               </button>
             </>
           ) : (
