@@ -816,6 +816,8 @@ function MergedBattlePreview({ conflict, choices, project, baseline }: {
 }
 type DraftCopy = { base: KitDataVersion; content: string };
 
+import { SceneOwner } from "./SceneOwner";
+
 export function DataPanel() {
   const activeProject = useVE(state => state.activeProject);
   return <ProjectDataPanel key={activeProject} activeProject={activeProject} />;
@@ -1070,6 +1072,7 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
           <span className="dim"> — JSON/CSV로 분리된 밸런스·경제·콘텐츠 테이블 ({dataFiles.length}개)</span>
         </div>
         <div className="data-head-actions">
+          <SceneOwner />
           <button className="btn small" disabled={saving || opening} onClick={() => void newDataFile()} title="빈 데이터 파일 생성">
             ＋ 새 파일
           </button>

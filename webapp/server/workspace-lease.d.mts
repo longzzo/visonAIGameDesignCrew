@@ -1,3 +1,4 @@
+export function manageScene(body: unknown): object;
 export interface WorkspaceLeaseInfo { token: string; pid: number; childPid?: number; workdir: string; owner: unknown; startedAt: number; externalPending?: { server: string; tool: string; at: number } | null }
 export function processIsAlive(pid: number): boolean;
 export function workspaceContains(parent: string, child: string): boolean;

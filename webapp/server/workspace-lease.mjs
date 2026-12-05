@@ -40,6 +40,98 @@ export function workspaceContains(parent, child) {
   return !relative || relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+
+const sceneManager = Symbol("scene-manager");
+const sceneDir = () => path.join(os.homedir(), ".vision-engine-scene-owners");
+const sceneFile = root => path.join(sceneDir(), digest(identityOf(root)) + ".json");
+function sceneState(file) {
+  const state = JSON.parse(filesystemUpdate(() => fs.readFileSync(file, "utf8")));
+  if (sceneFile(state.root) !== file || !Array.isArray(state.rows) ||
+      !state.rows.every(row => typeof row.scene === "string" && typeof row.person === "string" &&
+        Number.isSafeInteger(row.until) && row.revision && Array.isArray(row.history)))
+    throw Error("씬 담당 기록이 손상됐습니다. 기록을 복구한 뒤 다시 시도하세요.");
+  return state;
+}
+function checkSceneOwners(root) {
+  if (!fs.existsSync(sceneDir())) return;
+  for (const name of fs.readdirSync(sceneDir()).filter(n => /^[a-f0-9]{64}\.json$/.test(n))) {
+    const state = sceneState(path.join(sceneDir(), name));
+    if (!workspaceContains(root,state.root) && !workspaceContains(state.root,root)) continue;
+    const active = state.rows.find(row => row.until > Date.now());
+    if (active) throw Error("씬 담당자가 작업 중입니다. 게임 데이터 → Unity 씬 담당에서 확인하세요. " + active.scene);
+  }
+}
+function sceneList(root) {
+  const result = [];
+  let scanned = 0;
+  function walk(folder,depth) {
+    const dir = path.join(root,folder);
+    if (fs.lstatSync(dir).isSymbolicLink()) throw Error("연결 폴더는 지원하지 않습니다.");
+    for (const item of fs.readdirSync(dir,{withFileTypes:true})) {
+      if (++scanned > 100000 || depth > 48) throw Error("씬 검색 범위가 너무 큽니다.");
+      const relative = folder+"/"+item.name;
+      if (item.isDirectory()) walk(relative,depth+1);
+      if (item.isFile() && /\.unity$/i.test(item.name)) result.push(relative);
+    }
+  }
+  walk("Assets",0);
+  return result.sort();
+}
+function stampScene(root,scene) {
+  const hash = crypto.createHash("sha256");
+  for (const suffix of ["",".meta"]) {
+    const file = path.join(root,scene+suffix);
+    if (suffix && !fs.existsSync(file)) continue;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 64*1024*1024 || fs.realpathSync.native(file)!==file)
+      throw Error("일반 씬과 메타 파일만 확인할 수 있습니다. 최대 64MB입니다.");
+    hash.update(crypto.createHash("sha256").update(fs.readFileSync(file)).digest());
+  }
+  return hash.digest("hex");
+}
+export function manageScene(body) {
+  const {workdir,action,revision,stamp} = body;
+  if (typeof workdir !== "string" || /^[\\/]{2}/.test(workdir)) throw Error("로컬 Unity 폴더를 선택하세요.");
+  const root = canonicalWorkdir(workdir);
+  if (!fs.existsSync(path.join(root,"ProjectSettings","ProjectVersion.txt"))) throw Error("Unity 프로젝트 최상위 폴더를 입력하세요.");
+  const lease = action==="read" ? null : acquireWorkspaceLease(root,sceneManager);
+  try {
+    const file = sceneFile(root);
+    const state = fs.existsSync(file) ? sceneState(file) : {root,rows:[]};
+    const available = sceneList(root);
+    const scenes = [...new Set([...available,...state.rows.map(r=>r.scene)])];
+    const scene = body.scene || (action==="read" && scenes[0]);
+    if (!scenes.includes(scene)) throw Error("Assets 안에서 씬을 찾지 못했습니다.");
+    const old = state.rows.find(r=>r.scene===scene);
+    const current = available.includes(scene) ? stampScene(root,scene) : null;
+    const now = Date.now(), active = old?.until>now;
+    function result(row) {
+      return {root,scene,stamp:current,row,active:row?.until>now,scenes,
+        reserved:state.rows.filter(r=>r.until>now).map(r=>r.scene)};
+    }
+    if (action==="read") return result(old);
+    if ((old?.revision ?? null)!==revision || stamp!==current)
+      throw Error("파일이나 담당 기록이 바뀌었습니다. 새로 읽고 다시 확인하세요.");
+    if (!(active ? ["renew","release","transfer"] : ["claim"]).includes(action))
+      throw Error("이미 배정됐거나 만료됐습니다. 새로 읽어 주세요.");
+    if (!current && action!=="release") throw Error("파일이 없어 배정할 수 없습니다.");
+    if (active && current!==old.stamp && body.reviewed!==true) throw Error("변경된 파일 상태를 먼저 확인하세요.");
+    const person = action==="release" || action==="renew" ? old.person : body.person?.trim();
+    if (typeof person!=="string" || !person || person.length>60 || (action==="transfer" && person===old.person))
+      throw Error("새 담당자 이름을 입력하세요.");
+    const hours = body.hours;
+    if (![1,4,8,24].includes(hours)) throw Error("작업 시간을 선택하세요.");
+    const event = {person,action,at:now,until:action==="release"?0:now+hours*3600000,stamp:current};
+    const row = {...event,revision:crypto.randomUUID(),scene,history:[event,...(old?.history||[])].slice(0,30)};
+    state.rows = [...state.rows.filter(r=>r.scene!==scene),row];
+    fs.mkdirSync(sceneDir(),{recursive:true,mode:0o700});
+    const tmp = file+"."+row.revision+".tmp";
+    fs.writeFileSync(tmp,JSON.stringify(state),{flag:"wx",mode:0o600,flush:true});
+    filesystemUpdate(()=>fs.renameSync(tmp,file));
+    return result(row);
+  } finally { lease?.release(); }
+}
+
 export function processIsAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true; // 알 수 없는 소유자를 죽은 것으로 추정하지 않는다.
   try { process.kill(pid, 0); return true; }
@@ -71,6 +163,7 @@ export function acquireWorkspaceLease(workdir, owner) {
   // 먼저 자신의 기록을 공개하고 겹치는 기록을 검사한다. 동시 획득은 한쪽 이상이 거부된다.
   // 검사 전에 기록을 지우지 않으므로 부모·자식의 경쟁에서도 둘 다 성공할 수 없다.
   try {
+
     for (const name of fs.readdirSync(locks)) {
       const candidate = path.join(locks, name);
       if (candidate === file || !/^[a-f0-9]{64}\.json$/.test(name)) continue;
@@ -80,6 +173,7 @@ export function acquireWorkspaceLease(workdir, owner) {
       if (typeof other.workdir !== "string" || !path.isAbsolute(other.workdir)) throw new Error("다른 실행 잠금의 작업 경로를 확인할 수 없습니다.");
       if (workspaceContains(root, other.workdir) || workspaceContains(other.workdir, root)) throw new Error(`상위 또는 하위 폴더에 다른 실행 잠금이 있습니다: ${other.workdir}`);
     }
+    if (owner !== sceneManager) checkSceneOwners(root);
   } catch (error) { filesystemUpdate(() => fs.unlinkSync(file)); throw error; }
   const amend = patch => {
     const current = readLease(file);

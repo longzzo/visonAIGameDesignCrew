@@ -5,7 +5,7 @@ import { readAsset } from "./server/asset-store.mjs";
 import { assetReviewReport } from "./src/lib/asset-review-report";
 import { DataEditError, readKitEdit, saveKitEdit, transferBattleBalance, verifyBattleBalanceFile } from "./server/kit-edit.ts";
 import { mergeGdd } from "./server/gdd-merge.ts";
-import { acquireWorkspaceLease } from "./server/workspace-lease.mjs";
+import { acquireWorkspaceLease, manageScene } from "./server/workspace-lease.mjs";
 import type { Plugin, ViteDevServer } from "vite";
 import fs from "node:fs";
 import net from "node:net";
@@ -1582,6 +1582,20 @@ function gddApiPlugin(): Plugin {
         } finally { lease?.release() }
       });
       server.httpServer?.once("close", () => documents.close());
+      server.middlewares.use("/api/scene-owner", (req,res)=>{
+        res.setHeader("Cache-Control","no-store");
+        res.setHeader("Content-Type","application/json; charset=utf-8");
+        if(req.method!=="POST" || !isLocalReq(req) || req.headers["content-type"]!=="application/json" ||
+           req.headers.forwarded || req.headers["x-forwarded-for"] ||
+           !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host||"") ||
+           req.headers.origin!=="http://"+req.headers.host){
+          res.statusCode=403; res.end(JSON.stringify({error:"작업 PC에서 직접 열어 주세요."})); return;
+        }
+        void (async()=>{
+          try { res.end(JSON.stringify(manageScene(JSON.parse((await readRawBody(req,8192)).toString())))); }
+          catch(e){res.statusCode=409;res.end(JSON.stringify({error:e instanceof Error?e.message:"씬 확인 실패"}))}
+        })();
+      });
       server.middlewares.use("/api/document-invites", (req,res)=>{
         res.setHeader("Cache-Control","no-store");
         res.setHeader("Content-Type","application/json");
