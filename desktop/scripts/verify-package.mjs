@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { identity } from "./build-identity.mjs";
 import { inspectOfficeModel } from "../../webapp/shared/office-model-evidence.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -254,7 +255,15 @@ try {
   officeMemorial = inspectOfficeModel(source, sha256);
   if (!officeMemorial.fileMatches) errors.push("사무실 기념비 파일이 출처 기록과 다릅니다.");
 } catch { warnings.push("사무실 기념비 출처 기록을 확인하지 못했습니다."); }
+let buildIdentity;
+try {
+  const shell = name => extractFile(path.join(resources, "app.asar"), name);
+  buildIdentity = JSON.parse(shell("build-identity.json"));
+  const actual = identity(path.join(resources, "vision-engine"), pkg.version, shell);
+  if (Object.keys(actual).some(key => actual[key] !== buildIdentity[key])) errors.push("빌드 식별자가 패키지 내용과 다릅니다.");
+} catch { errors.push("패키지의 빌드 식별자를 대조할 수 없습니다."); }
 const report = {
+  buildIdentity,
   officeMemorial,
   ok: errors.length === 0,
   version: pkg.version,

@@ -1,6 +1,6 @@
 {
   "name": "vision-engine-desktop",
-  "version": "4.5.120",
+  "version": "4.5.121",
   "private": true,
   "description": "Vision Engine — 게임 개발 멀티에이전트 스튜디오 (데스크톱 셸)",
   "author": "Vision Engine",
@@ -8,7 +8,7 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "predist": "npm --prefix ../webapp run build:studio && node ../webapp/scripts/prepare-desktop-runtime.mjs && node ../scripts/generate-third-party-notices.mjs",
+    "predist": "npm --prefix ../webapp run build:studio && node ../webapp/scripts/prepare-desktop-runtime.mjs && node ../scripts/generate-third-party-notices.mjs && node scripts/build-identity.mjs",
     "dist": "electron-builder --win nsis --publish never",
     "verify:package": "node scripts/verify-package.mjs",
     "release:evidence": "node ../scripts/generate-release-evidence.mjs",
@@ -46,6 +46,7 @@
       "output": "dist-installer"
     },
     "files": [
+      "build-identity.json",
       "main.cjs",
       "replay.cjs",
       "preload.cjs",

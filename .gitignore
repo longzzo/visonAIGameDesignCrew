@@ -55,3 +55,4 @@ Sample/
 
 # 노션 맵 백업 — 로컬 안전망(시크릿 없음이나 워크스페이스 id 포함)
 config/notion-map-backups/
+/desktop/build-identity.json

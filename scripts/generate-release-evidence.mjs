@@ -163,6 +163,7 @@ export function generateReleaseEvidence({ output = "", e2eReport = "", strict = 
       installerSha256: verification.sha256,
       installerBytes: verification.bytes,
       appSha256: verification.appSha256,
+      buildIdentity: verification.buildIdentity,
       secretFindings: verification.secretScan?.findings ?? null,
       officeMemorial: verification.officeMemorial,
       installerSignature: verification.signature,

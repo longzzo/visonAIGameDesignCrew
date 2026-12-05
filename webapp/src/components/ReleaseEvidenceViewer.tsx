@@ -62,7 +62,8 @@ function readReport(text: string) {
     signaturesValid: verification?.installerSignature === "Valid" && verification?.appSignature === "Valid",
   };
   const removal = removalProjectEvidence(doc.windowsE2E);
-  return { installer, removal, missingWindowsEvidence, signatures, supported, memorial, officeArt: doc.commercialGates.officeArtVerified, version: doc.version as string, gates: doc.commercialGates as Record<keyof typeof checks, boolean> };
+  const buildId = verification?.buildIdentity?.id;
+  return { buildId, installer, removal, missingWindowsEvidence, signatures, supported, memorial, officeArt: doc.commercialGates.officeArtVerified, version: doc.version as string, gates: doc.commercialGates as Record<keyof typeof checks, boolean> };
 }
 
 function OfficeArtEvidence({ report }: { report: ReturnType<typeof readReport> }) {
@@ -124,7 +125,7 @@ function InstallerComparison({ installer, hashFile }: {
   </fieldset>;
 }
 
-export function ReleaseEvidenceViewer({ currentVersion }: { currentVersion?: string }) {
+export function ReleaseEvidenceViewer({ currentVersion, buildId }: { currentVersion?: string; buildId?: string }) {
   const hashFile = (window as Window & { veDesktop?: { hashSelectedInstaller?: HashInstaller } }).veDesktop?.hashSelectedInstaller;
   const [report, setReport] = useState<ReturnType<typeof readReport> | null>(null);
   const [error, setError] = useState("");
@@ -151,6 +152,10 @@ export function ReleaseEvidenceViewer({ currentVersion }: { currentVersion?: str
     {report && <section aria-live="polite">
       <p>보고서 버전 {report.version}{currentVersion && " · 실행 중인 앱 " + currentVersion}</p>
       {currentVersion && report.version !== currentVersion && <p>다른 버전의 보고서입니다.</p>}
+      <p role="status">{!buildId || typeof report.buildId !== "string" || !/^[a-f0-9]{64}$/.test(report.buildId)
+        ? "빌드 ID 대조 불가 · 이 설치본의 검증 기록인지 확인하세요."
+        : buildId === report.buildId && report.version === currentVersion ? "보고서에 기록된 빌드 ID가 같습니다."
+        : "다른 설치본의 보고서입니다. 아래 결과를 현재 앱에 적용하지 마세요."}</p>
       {hashFile && report.installer && <InstallerComparison key={report.installer.hash} installer={report.installer} hashFile={hashFile} />}
       <p>선택한 파일에 기록된 검사 결과입니다.</p>
       <ul>{(Object.keys(checks) as Array<keyof typeof checks>).map(key =>

@@ -635,6 +635,10 @@ function loadProductConfig() {
   catch { return {}; }
 }
 
+function buildIdentity() {
+  if (!app.isPackaged) return null;
+  try { return require("./build-identity.json"); } catch { return null; }
+}
 function publicUpdateState() {
   return {
     status: String(updateState.status || "disabled"),
@@ -642,6 +646,7 @@ function publicUpdateState() {
     progress: Number(updateState.progress || 0),
     message: String(updateState.message || "").slice(0, 300),
     currentVersion: app.getVersion(),
+    identity: buildIdentity(),
     backupReady: updateState.backupReady === true,
     backupName: String(updateState.backupName || "").slice(0, 180),
   };
@@ -875,7 +880,7 @@ async function exportSupportReport() {
   const report = {
     schemaVersion: 1,
     createdAt: new Date().toISOString(),
-    application: { name: "Vision Engine", version: app.getVersion(), packaged: app.isPackaged },
+    application: { name: "Vision Engine", version: app.getVersion(), packaged: app.isPackaged, identity: buildIdentity() },
     system: { platform: process.platform, arch: process.arch, release: os.release(), totalMemory: os.totalmem() },
     readiness,
     openclaw: safeOpenClawSummary(),

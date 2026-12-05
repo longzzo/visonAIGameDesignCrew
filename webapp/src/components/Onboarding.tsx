@@ -47,9 +47,32 @@ type UpdateState = {
   progress?: number;
   message: string;
   currentVersion: string;
+  identity?: { id: string; game: boolean; memorial: boolean; source: { commit: string; dirty: boolean } | null } | null;
   backupReady?: boolean;
   backupName?: string;
 };
+function BuildInfo({ update }: { update: UpdateState }) {
+  const [notice, setNotice] = useState("");
+  const info = update.identity;
+  if (!info) return <p>설치본 식별 정보 없음 · 버전 번호만으로 같은 빌드인지 알 수 없습니다.</p>;
+  const source = info.source;
+  const description = [
+    "Vision Engine " + update.currentVersion, "빌드 ID · " + info.id,
+    source ? "기준 커밋 · " + source.commit + (source.dirty ? " · 로컬 변경 있음" : " · Git 변경 없음") : "기준 커밋 확인 불가",
+    "잔불지기 빌드 스크립트 · " + (info.game ? "포함" : "미포함"),
+    "사무실 기념비 모델 · " + (info.memorial ? "포함" : "미포함 · 기본 장식"),
+  ].join("\n");
+  return <details>
+    <summary>설치본 식별 정보 · {info.id.slice(0, 12)}</summary>
+    <p>앱 화면·내장 서버·템플릿과 주요 데스크톱 코드의 빌드 당시 지문입니다. 외부 미리보기와 원격 서버는 별도로 확인하세요. 설치 파일 전체 해시, 코드 서명, 사용권도 별도입니다.</p>
+    <textarea aria-label="설치본 식별 정보" className="knowledge-title" readOnly rows={7} value={description} onFocus={event => event.target.select()} />
+    <button type="button" className="btn" onClick={async () => {
+      try { await navigator.clipboard.writeText(description); setNotice("설치본 정보를 복사했습니다."); }
+      catch { setNotice("위의 정보를 클릭하고 Ctrl+C를 누르세요."); }
+    }}>설치본 정보 복사</button>
+    <span role="status">{notice}</span>
+  </details>;
+}
 type SecretProtectionState = {
   ok: boolean;
   status: "checking" | "protected" | "clean" | "action-required" | "error" | "unavailable" | "not-configured";
@@ -555,7 +578,8 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                     />
                   </div>
                 </div>
-                <ReleaseEvidenceViewer currentVersion={update?.currentVersion} />
+                {update && <BuildInfo update={update} />}
+                <ReleaseEvidenceViewer currentVersion={update?.currentVersion} buildId={update?.identity?.id} />
                 {update && (
                   <div className={`onb-ready ${["error", "backup-error", "disabled"].includes(update.status) ? "warn" : "ok"}`}>
                     <b>{["error", "backup-error", "disabled"].includes(update.status) ? "⚠️" : update.status === "downloading" ? "⬇️" : update.status === "backing-up" ? "💾" : "✅"} Vision Engine 업데이트</b>
