@@ -1,3 +1,5 @@
+import {LocalPsdReview} from "./LocalPsdReview";
+import {PsdReview} from "./PsdReview";
 import { ArtReportReceipt, openArtReport } from "./ArtReportReceipt";
 import { AGENTS } from "../lib/agents";
 import { chatFileEndpoint, type ChatFile } from "../../shared/chat-files";
@@ -756,6 +758,10 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
         <small className="break-all">요청 파일 SHA-256 · {selected.artRequest.sha}</small>
       </details>}
       <p>{selected.retouch?.artist} · {selected.retouch?.notes}</p>
+      <LocalPsdReview key={selectedId+"/"+baseline.id} raster={selected.raster} attached={editableSource}
+        reference={baseline.id!==selectedId?record.editableSources?.find(s=>s.candidateId===baseline.id):undefined}/>
+      {editableSource?.name.toLowerCase().endsWith(".psd") && <PsdReview raster={selected.raster} key={selectedId} after={editableSource}
+        before={baseline.id!==selectedId?record.editableSources?.find(source=>source.candidateId===baseline.id):undefined}/>}
       {editableSource?.name.toLowerCase().endsWith(".obj") && <MeshReview key={"view-" + selectedId}
         record={record}
         after={editableSource} before={record.editableSources?.find(source => source.candidateId === baseline.id && source.name.toLowerCase().endsWith(".obj"))} />}

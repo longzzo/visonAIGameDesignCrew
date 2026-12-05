@@ -1,3 +1,4 @@
+import {inspectPsdLayers} from "./psd-layers.mjs";
 import { directStudioRequest } from "./request-security.mjs";
 import { manageFrameInvites } from "./frame-invites.mjs";
 import { createHash } from "node:crypto";
@@ -20,7 +21,8 @@ export function assetApiPlugin() {
         const reply = (status, value) => {
           res.statusCode = status;
           if (value.record?.editableSources) {
-            const editableSources = value.record.editableSources.map(({ base64, ...metadata }) => metadata);
+            const editableSources = value.record.editableSources.map(({ base64, psd: _, ...metadata }) =>
+              metadata.name.toLowerCase().endsWith(".psd") ? {...metadata,psd:inspectPsdLayers(Buffer.from(base64,"base64"))} : metadata);
             value = { ...value, record: { ...value.record, editableSources } };
           }
           if (value.record?.buildEvidence) {

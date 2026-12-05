@@ -1,6 +1,6 @@
 export interface AssetSpec { title: string; kind: "icon" | "background" | "texture" | "ui"; purpose: string; brief: string; width: number; height: number; format: "png" | "jpeg"; alpha: "transparent" | "clear_pixels" | "opaque" | "any"; palette: string[]; commercial: boolean }
 export interface AssetProvenance { tool: string; model: string; settings: string; source: string; licenseStatus: "unknown" | "user_confirmed" | "restricted"; licenseNotes: string; verification: string }
-export interface AssetEditableSource { candidateId: string; name: string; bytes: number; sha256: string; addedAt: number }
+export interface AssetEditableSource { psd?: {state:"unknown"} | {state:"parsed";width:number;height:number;count:number;groups:number;layers:{name:string;hidden:boolean;section:number;width:number;height:number;id?:number;hash:string}[]}; candidateId: string; name: string; bytes: number; sha256: string; addedAt: number }
 export interface AssetHistoryEntry {
   prefabPath?: string; guid?: string; meshPath?: string; prefabHash?: string; appliedHash?: string;
   original?: string; next?: string; verification?: { source: string; observed: string; diskHash: string };

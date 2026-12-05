@@ -1,3 +1,4 @@
+import {psdSummary} from "./psd-review";
 import { spreadsheetCsv } from "./csv-export";
 import { originLabels as origins, assetLineage, lineageLabels } from "../../shared/asset-origin";
 import { currentMeshReview, meshReworkRequests } from "../../shared/mesh-rework";
@@ -123,7 +124,7 @@ export function assetVersionCsv(record: AssetRecord) {
     "마지막 이미지 검토 결정", "결정 시각 (UTC)", "당시 검토 메모", "등록 당시 규격 검사", "규격 검사 오류",
     "시안 ID·해시 일치 Unity 복사 횟수", "마지막 복사 시각 (UTC)", "마지막 Unity 프로젝트", "마지막 Unity 상대 경로", "마지막 복사 당시 확인 범위",
     "아트 보관함 검색용 시안 참조", "Windows 실행 비교 기록 수", "Windows 실행 비교별 역할 · 빌드 GUID · 기록 ID",
-    "마지막 결정 당시 화면 비교 기준", "아트 보관함 검색용 비교 기준 참조", "마지막 결정 검토자", "대조한 요청 SHA-256", "요청 항목 수", "마지막 결정의 요청 확인"];
+    "마지막 결정 당시 화면 비교 기준", "아트 보관함 검색용 비교 기준 참조", "마지막 결정 검토자", "대조한 요청 SHA-256", "요청 항목 수", "마지막 결정의 요청 확인", "PSD 레이어 구조"];
   const lastDecision = new Map<string, AssetRecord["history"][number]>();
   for (const event of record.history) {
     if (event.candidateId && (event.action === "approved" || event.action === "retouch_rejected")) {
@@ -159,7 +160,7 @@ export function assetVersionCsv(record: AssetRecord) {
         const role = item.candidateIds.B === image.id ? "B" : "A";
         return [role === "A" ? "기준 A" : "리터치 B", item.report.builds[role].BuildGUID, item.id].join(" · ");
       }).join("\n"), decision?.comparisonBaselineId && candidateLabel(record, decision.comparisonBaselineId),
-      decision?.comparisonBaselineId && [record.project, record.id, decision.comparisonBaselineId].join("/"), decision?.author, image.artRequest?.sha, image.artRequest ? String(requestLines(image).length) : "", requestReviewLabel(image,decision)];
+      decision?.comparisonBaselineId && [record.project, record.id, decision.comparisonBaselineId].join("/"), decision?.author, image.artRequest?.sha, image.artRequest ? String(requestLines(image).length) : "", requestReviewLabel(image,decision),psdSummary(source)];
   });
   return spreadsheetCsv([headings, ...rows]);
 }
@@ -204,6 +205,7 @@ export function assetReviewReport(record: AssetRecord, { includeProjectPaths = f
         "편집 원본 · " + source.name,
         "편집 원본 크기 · " + source.bytes + "바이트",
         "편집 원본 SHA-256 · " + source.sha256,
+        ...(psdSummary(source) ? ["PSD 구조 · "+psdSummary(source)+" · 편집 가능성 별도 확인"] : []),
       ] : ["편집 원본 · 미첨부"] : []),
       ...(request?.candidateId ? [
         "제출 당시 기준 OBJ의 반려 · " + name(request.candidateId) + " · " + new Date(request.at).toISOString(),
