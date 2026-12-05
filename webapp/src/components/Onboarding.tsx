@@ -81,7 +81,7 @@ type SecretProtectionState = {
   error?: string;
 };
 
-export function Onboarding({ onClose, initialPath = null }: { onClose: () => void; initialPath?: Path }) {
+export function Onboarding({ onClose, onLedger, initialPath = null }: { onClose: () => void; onLedger?: () => void; initialPath?: Path }) {
   const [path, setPath] = useState<Path>(initialPath);
   const [provider, setProvider] = useState<Provider>("ollama");
   const [key, setKey] = useState("");
@@ -455,6 +455,14 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                 <div className="onb-choice-title">밸런스 표부터 열기</div>
                 <div className="onb-choice-desc dim">계정 연결 없이 게임 수치를 편집하세요. 빈 프로젝트에서는 예시 표로 시작할 수 있습니다.</div>
               </button>
+              {onLedger && <button className="onb-choice" onClick={() => {
+                onLedger();
+                finish();
+              }}>
+                <div className="onb-choice-icon">🎨</div>
+                <div className="onb-choice-title">에셋 대장부터 열기</div>
+                <div className="onb-choice-desc dim">AI 연결 없이 원본과 수정본을 비교하고 검토하세요. 사무실의 아트 스튜디오에서 다시 열 수 있습니다.</div>
+              </button>}
               <button className="onb-choice" onClick={() => setPath("connect")}>
                 <div className="onb-choice-icon">🔗</div>
                 <div className="onb-choice-title">접속해서 쓰기</div>

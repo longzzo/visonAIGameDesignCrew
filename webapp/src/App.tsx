@@ -167,7 +167,12 @@ export default function App() {
 
   return (
     <div className="app">
-      {onboard && <Onboarding initialPath={onboardPath} onClose={() => { setOnboard(false); setOnboardPath(null); }} />}
+      {onboard && <Onboarding initialPath={onboardPath} onLedger={() => {
+        if (!artStudioOpen) {
+          setAssetTarget({ project: useVE.getState().activeProject, id: "", request: 0 });
+          setArtStudioOpen(true);
+        }
+      }} onClose={() => { setOnboard(false); setOnboardPath(null); }} />}
       <TopBar />
       <GoalActivity />
       <AssetActivity />
