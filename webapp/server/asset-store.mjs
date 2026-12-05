@@ -90,6 +90,7 @@ function validate(record, project, id) {
   const candidates = new Map();
   for (const image of record.candidates) {
     if (image.retouch) {
+      requestInfo(image.artRequest);
       const normalized = normalizeRetouch(image.retouch, candidates);
       if (JSON.stringify(image.retouch) !== JSON.stringify(normalized)) fail("리터치 버전 연결이 손상되었습니다.");
     }
@@ -204,6 +205,11 @@ function normalizeRetouch(input, candidates) {
   return { parentId: input.parentId, artist: text(input.artist, "리터치 담당자", 160),
     notes: text(input.notes, "수정 내용", 2000) };
 }
+function requestInfo(request) {
+  if (request !== undefined && (typeof request?.sha !== "string" || !/^[a-f0-9]{64}$/.test(request.sha)
+      || typeof request.brief !== "string" || request.brief.length > 2000)) fail("아트 요청 기록 오류");
+  return request ? {artRequest:{sha:request.sha,brief:request.brief}} : {};
+}
 function checkRevision(record, revision) {
   if (record.revision !== revision) {
     throw Object.assign(new Error("에셋 버전이 변경됐습니다. 최신 에셋 기록을 불러와 변경 내용을 확인하세요."), { code: "ASSET_REVISION_CONFLICT" });
@@ -242,7 +248,7 @@ export async function addAssetImage(project, id, revision, input) {
   if (input.kind === "reference" && raster.bytes > 1024 * 1024) fail("참고 이미지는 1 MiB 이하로 준비하세요.");
   const image = { id: `image-${raster.sha256}`, name: text(input.name, "파일 이름", 160), base64: input.base64, raster, provenance: origin,
     inspection: input.kind === "candidate" ? inspection(before.spec, raster) : null, addedAt: Date.now(),
-    ...(retouch ? { retouch } : {}), ...(input.origin ? { origin: input.origin } : {}) };
+    ...(retouch ? { retouch, ...requestInfo(input.request) } : {}), ...(input.origin ? { origin: input.origin } : {}) };
   return locked(project, () => {
     const record = readAsset(project, id);
     if (retouch) checkRevision(record, revision); else editable(record, revision);

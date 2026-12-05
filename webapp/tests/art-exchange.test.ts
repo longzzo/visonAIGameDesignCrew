@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { createHash } from "node:crypto";
-import { makeRequest, readReply } from "../shared/art-exchange";
+import { makeRequest, matchRequest, readReply } from "../shared/art-exchange";
 import type { AssetRecord } from "../server/asset-store.mjs";
 
 it("회신을 정확한 시안에만 연결하고 승인·사용권 주장을 가져오지 않는다", async () => {
@@ -16,6 +16,14 @@ it("회신을 정확한 시안에만 연결하고 승인·사용권 주장을 �
     base64:bytes.toString("base64"),sha:createHash("sha256").update(bytes).digest("hex"),approval:true,licenseStatus:"user_confirmed"};
   const parse = (patch:object) => readReply(JSON.stringify({...data,...patch}),record,parent);
   const item = await parse({key:{...data.key,revision:4}});
+  const bytesOf = (brief:string) => new TextEncoder().encode(JSON.stringify({...request,brief})).buffer;
+  const sha = createHash("sha256").update(new Uint8Array(bytesOf("색 변경"))).digest("hex");
+  const reply = await parse({requestSha:sha});
+  expect(await matchRequest(bytesOf("색 변경"),record,parent,reply)).toEqual({sha,brief:"색 변경"});
+  await expect(matchRequest(bytesOf("선 변경"),record,parent,reply)).rejects.toThrow("다른 요청");
+  await expect(matchRequest(bytesOf("색 변경"),record,parent,{...reply,revision:4})).rejects.toThrow("정보");
+  expect(item.requestSha).toBeUndefined();
+  await expect(parse({requestSha:[] })).rejects.toThrow("해시");
   expect(item.revision).toBe(4);
   expect(item).not.toHaveProperty("approval");
   expect(item).not.toHaveProperty("licenseStatus");

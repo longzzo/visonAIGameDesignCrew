@@ -746,6 +746,11 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
       {parentFeedback && <p>제출 당시 기준 시안의 수정 요청 · {parentFeedback}</p>}
       <p>원본부터 이번 버전까지의 AI 사용 기록 · {aiSource ? aiSource.name + " · " + origins[aiSource.origin!] : "확인된 기록 없음"}</p>
       {license && <p>기준 버전 포함 사용권 · {licenseLabels[license.status]}{license.source && license.source.id !== selected.id && <> · 기준 파일 {license.source.name} · {license.source.provenance.licenseNotes || "근거 미입력"}</>}</p>}
+      {selected.artRequest && <details open>
+        <summary>이 버전의 수정 요청</summary>
+        <p className="whitespace-pre-wrap break-words">{selected.artRequest.brief || "요청문 없음"}</p>
+        <small className="break-all">요청 파일 SHA-256 · {selected.artRequest.sha}</small>
+      </details>}
       <p>{selected.retouch?.artist} · {selected.retouch?.notes}</p>
       {editableSource?.name.toLowerCase().endsWith(".obj") && <MeshReview key={"view-" + selectedId}
         record={record}

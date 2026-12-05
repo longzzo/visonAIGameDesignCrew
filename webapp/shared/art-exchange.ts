@@ -6,6 +6,20 @@ export function makeRequest(record: AssetRecord, image: AssetImage, brief: strin
     key: { project: record.project, id: record.id, spec: record.specHash, revision: record.revision, parent: image.id },
     mime: image.raster.mime, base64: image.base64 };
 }
+export async function matchRequest(bytes: ArrayBuffer, record: AssetRecord, image: AssetImage,
+  reply: { requestSha?: string; revision: number }) {
+  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2,"0")).join("");
+  if (sha !== reply.requestSha) throw Error("다른 요청 파일입니다. 보낸 원본을 선택하세요.");
+  const data = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+  const expected = makeRequest(record,image,"");
+  expected.key.revision = reply.revision;
+  if (data?.kind !== expected.kind || data.base64 !== image.base64 || data.mime !== expected.mime ||
+      Object.entries(expected.key).some(([k,v]) => data.key?.[k] !== v) ||
+      typeof data.brief !== "string" || data.brief.length > 2000)
+    throw Error("요청과 대장의 정보가 다릅니다.");
+  return {sha, brief: data.brief as string};
+}
+
 function required(value: unknown, max: number) {
   if (typeof value !== "string" || !value.trim() || value.length > max) throw Error("회신의 필수 내용이나 파일 크기를 확인하세요.");
   return value.trim();
@@ -31,5 +45,7 @@ export async function readReply(text: string, record: AssetRecord, image: AssetI
   const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2,"0")).join("");
   if (sha !== data.sha) throw Error("수정 이미지와 회신 해시가 다릅니다.");
   if (record.candidates.some(candidate => candidate.raster.sha256 === sha)) throw Error("이미 등록된 시안입니다.");
-  return { artist, notes, name, origin, sha, base64, revision: Number(key.revision), mime: png ? "image/png" : "image/jpeg" };
+  const requestSha: string | undefined = data.requestSha;
+  if (requestSha !== undefined && (typeof requestSha !== "string" || !/^[0-9a-f]{64}$/.test(requestSha))) throw Error("요청 해시 오류");
+  return { requestSha, artist, notes, name, origin, sha, base64, revision: Number(key.revision), mime: png ? "image/png" : "image/jpeg" };
 }
