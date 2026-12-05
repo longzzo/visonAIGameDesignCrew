@@ -132,7 +132,7 @@ function saveSimpleReceipt(request, status) {
 }
 export function markSimpleRequest(agentId, taskKind, subscriptionAllowed) {
   const request = requestScope.getStore();
-  if (request && !request.simple) request.simple = { agentId, taskKind, subscriptionAllowed };
+  if (request && !request.simple) request.simple = { agentId, taskKind, subscriptionAllowed, blockedSubscriptionAttempts: 0 };
 }
 export async function withinModelRequest(work) {
   if (requestScope.getStore()) return work();
@@ -169,7 +169,13 @@ export function getRunHistory() { return read(historyFile(), []).slice(-80).reve
 export async function observeSubscriptionRun(meta, work) {
   const startedAt = Date.now();
   const request = requestScope.getStore();
-  if (request && providers.has(meta.provider)) request.subscriptionCalls++;
+  if (request && providers.has(meta.provider)) {
+    if (request.simple?.subscriptionAllowed === false) {
+      request.simple.blockedSubscriptionAttempts = (request.simple.blockedSubscriptionAttempts ?? 0) + 1;
+      throw new Error("이 간단 작업에서는 하위 작업도 구독 모델을 호출할 수 없습니다.");
+    }
+    request.subscriptionCalls++;
+  }
   const entry = { ...meta, ...(request && { requestId: request.id, callNumber: ++request.next }), startedAt, status: "failed", actualModel: null, usage: null };
   try {
     const result = await work();

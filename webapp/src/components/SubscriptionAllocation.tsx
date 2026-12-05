@@ -263,7 +263,7 @@ export function SubscriptionAllocation({ onClose, focusAgent }: { onClose: () =>
                   comparison: compareCallEvidence(selectedReceipt, visibleRuns),
                   receipt: selectedReceipt ? {
                     agentId: selectedReceipt.agentId, taskKind: selectedReceipt.taskKind, status: selectedReceipt.status, ...(selectedReceipt.lineCheck && {lineCheck:selectedReceipt.lineCheck}),
-                    subscriptionAllowed: selectedReceipt.subscriptionAllowed ?? null, routeBlocks: selectedReceipt.routeBlocks ?? null,
+                    blockedSubscriptionAttempts: selectedReceipt.blockedSubscriptionAttempts ?? null, subscriptionAllowed: selectedReceipt.subscriptionAllowed ?? null, routeBlocks: selectedReceipt.routeBlocks ?? null,
                     calls: selectedReceipt.calls, subscriptionCalls: selectedReceipt.subscriptionCalls, failedCalls: selectedReceipt.failedCalls ?? null, endedAt: selectedReceipt.endedAt,
                   } : null,
                   observedCalls: visibleRuns.map(({ callNumber, agentId, provider, requestedModel, actualModel, status, startedAt, endedAt }) =>
@@ -275,6 +275,7 @@ export function SubscriptionAllocation({ onClose, focusAgent }: { onClose: () =>
               {!!selectedReceipt?.routeBlocks?.length && <div><b>요청 당시 모델 연결 대기 사유</b><ul>
                 {selectedReceipt.routeBlocks.map(code => <li key={code}>{routeBlockLabels[code] ?? "연결 설정을 확인하세요."}</li>)}
               </ul></div>}
+              {selectedReceipt && <p>실행 전 구독 차단 · {selectedReceipt.blockedSubscriptionAttempts === undefined ? "미기록" : selectedReceipt.blockedSubscriptionAttempts + "회"} (실제 호출 횟수에서 제외)</p>}
               {selectedReceipt && <p>요청 당시 구독 사용 · {selectedReceipt.subscriptionAllowed === undefined ? "미기록" : selectedReceipt.subscriptionAllowed ? "허용" : "허용 안 함"}</p>}
             </div>}
             {visibleRuns.map((run, index) => <div className="mcp-tool" key={`${run.startedAt}-${index}`}>

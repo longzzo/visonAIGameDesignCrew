@@ -5754,6 +5754,7 @@ function devTaskApiPlugin(): Plugin {
           const task = String(j.task || "").trim();
           if (!agentId || !task) return void send({ kind: "error", text: "agentId·task 필요" });
           const routing = simpleDevelopmentRouting(task, j);
+          if (j.engine === undefined && routing) j.engine = "subscription";
           if (j.engine === "subscription" && !routing) {
             return void send({ kind: "error", text: "자동 배정한 구현 요청은 개발 작업의 ‘구현 목표 초안 열기’에서 범위와 담당 역할을 확인하세요." });
           }

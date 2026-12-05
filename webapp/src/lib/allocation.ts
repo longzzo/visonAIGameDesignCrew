@@ -68,7 +68,7 @@ export interface AllocationSnapshot {
   history: RunEvidence[];
   simpleRequests?: Array<{ agentId: string; taskKind: string; requestId: string; endedAt: number;
     lineCheck?: {expected:number; actual:number};
-    status: "completed" | "failed" | "paused"; calls: number; subscriptionCalls: number; failedCalls?: number; subscriptionAllowed?: boolean; routeBlocks?: string[] }>;
+    status: "completed" | "failed" | "paused"; calls: number; subscriptionCalls: number; failedCalls?: number; subscriptionAllowed?: boolean; blockedSubscriptionAttempts?: number; routeBlocks?: string[] }>;
   connections: Record<Provider, { subscription: boolean; detail: string }>;
   local: { ready: boolean; model: string; detail: string };
 }

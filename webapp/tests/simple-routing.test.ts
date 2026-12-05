@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { classifySimpleRequest } from "../shared/simple-routing.mjs";
 import { runDevMeeting, runSubscriptionAgent, runSubscriptionTask } from "../server/dev-provider.mjs";
-import { getAllocation, getRunHistory, getSimpleRequestHistory, saveAllocation } from "../server/subscription-allocation.mjs";
+import { withinModelRequest, markSimpleRequest, observeSubscriptionRun, getAllocation, getRunHistory, getSimpleRequestHistory, saveAllocation } from "../server/subscription-allocation.mjs";
 import { setSubscriptionSettings } from "../server/subscription-policy.mjs";
 
 const spies = vi.hoisted(() => ({ status: vi.fn(), claude: vi.fn(), spawn: vi.fn(), fetch: vi.fn() }));
@@ -37,6 +37,26 @@ describe("읽기 전용 소형 작업의 첫 호출", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     fs.rmSync(temp, { recursive: true, force: true });
+  });
+
+  it("구독이 연결돼도 하위 작업은 부모의 구독 금지를 해제하지 못한다", async () => {
+    const invoke = vi.fn(async () => ({final:"mock only"}));
+    await withinModelRequest(async () => {
+      markSimpleRequest("art","summarize",false);
+      await Promise.all(["claude","codex"].map(provider => withinModelRequest(async () => {
+        markSimpleRequest("review","summarize",true);
+        await expect(observeSubscriptionRun({provider},invoke)).rejects.toThrow("하위 작업");
+      })));
+    });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(getSimpleRequestHistory()[0]).toMatchObject({calls:0,subscriptionCalls:0,blockedSubscriptionAttempts:2});
+    expect(getRunHistory()).toHaveLength(0);
+    await withinModelRequest(async () => {
+      markSimpleRequest("art","summarize",true);
+      await observeSubscriptionRun({provider:"claude"},invoke);
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    noSubscription();
   });
 
   it("이미지 요약은 비전 가중치를 확인하고 첨부 픽셀만 로컬로 전달한다", async () => {
