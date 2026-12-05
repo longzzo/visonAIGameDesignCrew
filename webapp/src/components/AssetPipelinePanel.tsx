@@ -296,7 +296,7 @@ export function AssetPipelinePanel({ project, gallery,initialId,commentVersion,m
       {record.status !== "approved" && record.candidates.some(image => !image.retouch) && <fieldset className="knowledge-form" disabled={busy}>
         <p>라이선스 ‘확인 필요’는 승인 후에도 그대로 표시됩니다. 사용 제한이 있거나 규격을 통과하지 않은 시안은 승인할 수 없습니다.</p>
         {blockedReason && <p>{blockedReason}</p>}
-        <label>검토자 이름 (선택)<input value={decisionAuthor} maxLength={80} disabled={!candidate} onChange={event => { setDecisionAuthor(event.target.value); setReviewed(false); }} /></label>
+        <label>원본 시안 검토자 이름 (선택)<input value={decisionAuthor} maxLength={80} disabled={!candidate} onChange={event => { setDecisionAuthor(event.target.value); setReviewed(false); }} /></label>
         <label>검토 메모<textarea className="onb-key" value={notes} disabled={!candidate} onChange={event => { const note = event.target.value; setReviewNotes(previous => ({ ...previous, [candidate]: note })); setReviewed(false); }} /></label>
         <label><input type="checkbox" checked={reviewed} disabled={!candidate} onChange={event => setReviewed(event.target.checked)} />선택 시안의 화면·사용 위치·참고 스타일·팔레트·라이선스 상태를 확인했습니다.</label>
         <button className="btn primary" disabled={!selectedCandidate || !!blockedReason || !reviewed || !notes.trim()} onClick={() => void run(() => mutate("approve", { candidateId: candidate, notes, author: decisionAuthor.trim() || undefined, confirmed: reviewed, styleReviewed: reviewed, acknowledgeLicense: reviewed }))}>검토한 시안 승인</button>

@@ -1330,11 +1330,11 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
   const bodyBudget = Math.max(500, maxChars - fixedReserve);
   const gddDigest = digestGddForContext(gdd, Math.floor(bodyBudget * 0.58));
   const decisionLines = decisions
-    .slice(-18)
+    .slice(-18).reverse()
     .map((d) => `- ${String(d.text ?? "").replace(/\s+/g, " ").slice(0, 220)}`)
     .join("\n");
   const approvalLines = approvals
-    .slice(-8)
+    .slice(-8).reverse()
     .map((a) => `- ${String(a.title ?? "미결 안건").replace(/\s+/g, " ").slice(0, 160)}`)
     .join("\n");
   const reportLines: string[] = [];
@@ -1356,6 +1356,9 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
       `# AI 컨텍스트 체크포인트 — ${projectName}`,
       `> ${new Date(generatedAt).toISOString()} 자동 생성 · 원문 대신 빠른 복구와 관련 기억 조회에 사용하는 압축본`,
       ``,
+      `## 최근 확정 결정${decisions.length ? " · 최신순 발췌 · [결정 원장]" : ""}`,
+      clipContextText(decisionLines || "- 적립된 결정 없음", Math.floor(bodyBudget * 0.24)),
+      ``,
       ...(policy.meetingHandoffs?.length ? [
         "## 회의에 연결한 대화 인계",
         ...policy.meetingHandoffs.map(item => "- " + item.id + " · 승인 버전 " + item.revision + " (원문은 앱에서 조회)"),
@@ -1366,9 +1369,6 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
       ``,
       `## 프로젝트 핵심`,
       gddDigest || "- 아직 작성된 GDD가 없습니다.",
-      ``,
-      `## 최근 확정 결정`,
-      clipContextText(decisionLines || "- 적립된 결정 없음", Math.floor(bodyBudget * 0.24)),
       ``,
       `## 미결·오너 승인 대기`,
       clipContextText(approvalLines || "- 없음", Math.floor(bodyBudget * 0.1)),
@@ -1383,6 +1383,7 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
   const localPath = contextMarkdownPath(id);
   const indexedReports = reports.slice(0, 8).filter(r => packet.includes(`- [보고서 ${r.ts}]`));
   const localLinks = indexedReports.map(r => `[보고서 ${r.ts}]: reports/${r.ts}.json`);
+  if (decisions.length) localLinks.push("[결정 원장]: decisions.json");
   fs.writeFileSync(localPath, [packet, "", ...localLinks].join("\n") + "\n", "utf-8");
 
   let notePath: string | null = null;
@@ -1402,6 +1403,12 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
           const link = path.relative(base, target).split(path.sep).map(encodeURIComponent).join("/");
           return [`[보고서 ${r.ts}]: <${link}>`];
         });
+        if (decisions.length) {
+          const ledger = path.join(base, "결정사항.md");
+          if (fs.statSync(ledger, { throwIfNoEntry: false })?.isFile())
+            vaultLinks.push("[결정 원장]: <" + encodeURIComponent("결정사항.md") + ">");
+          else vaultLinks.push("결정 원장 사본 없음 · 앱의 결정·기각 원장에서 최신 원문을 확인하세요.");
+        }
         fs.writeFileSync(notePath, fm + [packet, "", ...vaultLinks].join("\n") + "\n", "utf-8");
       }
     } catch (e) {
@@ -1415,6 +1422,7 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
     stale: false,
     sourceTokens,
     packetTokens,
+    checkpointVersion: 2,
     savedTokens: Math.max(0, sourceTokens - packetTokens),
     reductionPercent: sourceTokens > 0 ? Math.max(0, Math.round((1 - packetTokens / sourceTokens) * 100)) : 0,
     notePath,
@@ -2628,7 +2636,7 @@ function obsidianApiPlugin(): Plugin {
                 }
                 const policy = loadContextPolicy(project);
                 let snapshot = loadContextSnapshot(project);
-                const stale = !snapshot || latestContextSourceMtime(project) > Number(snapshot.generatedAt || 0);
+                const stale = !snapshot || snapshot.checkpointVersion !== 2 || latestContextSourceMtime(project) > Number(snapshot.generatedAt || 0);
                 if (url.searchParams.get("rebuild") === "1" || !snapshot || (policy.autoSnapshot && stale)) {
                   snapshot = rebuildProjectContext(project, policy);
                 } else {

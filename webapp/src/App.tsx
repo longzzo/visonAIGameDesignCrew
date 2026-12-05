@@ -173,7 +173,12 @@ export default function App() {
           setArtStudioOpen(true);
         }
       }} onClose={() => { setOnboard(false); setOnboardPath(null); }} />}
-      <TopBar />
+      <TopBar onLedger={()=>{
+        if (!artStudioOpen) {
+          setAssetTarget({project:useVE.getState().activeProject,id:"",request:0});
+          setArtStudioOpen(true);
+        }
+      }} />
       <GoalActivity />
       <AssetActivity />
       {conn !== "connected" && conn !== "idle" && <ConnBanner />}

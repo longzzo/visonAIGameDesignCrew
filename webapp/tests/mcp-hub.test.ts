@@ -37,6 +37,14 @@ describe("MCP 격리 설정·연결 수명 (프로세스 모의)", () => {
     expect(hub.allTools().map(tool => tool.name)).toEqual(["read"]);
     await expect(hub.callTool("unity-coplay", "write", {})).rejects.toThrow(/차단/);
   });
+  it("허용과 차단이 겹치거나 잘못된 목록이면 직접 호출도 차단한다", async () => {
+    for (const toolsDeny of [["read"], "read", [null]]) {
+      save([{ ...definition, toolsDeny }]);
+      await hub.startHub();
+      expect(hub.allTools()).toEqual([]);
+      await expect(hub.callTool("unity-coplay","read",{})).rejects.toThrow(/차단/);
+    }
+  });
   it("비활성·삭제 직후 도구 실행을 막고 재연결에서 기존 프로세스를 닫는다", async () => {
     await hub.startHub(); save([{ ...definition, enabled: false }]);
     expect(hub.allTools()).toEqual([]);

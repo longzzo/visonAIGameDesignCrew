@@ -105,13 +105,13 @@ function defaultKit() {
  * 서버 정의의 도구 화이트/블랙리스트 검사.
  *
  * 서버를 통째로 켜거나 끄는 것밖에 없으면 "git은 diff만 보게 하고 commit은 막는다"가 불가능했다.
- * `toolsAllow`가 있으면 그 목록만, 없으면 `toolsDeny`를 뺀 나머지. 둘 다 없으면 전부.
- * 목록에서 감추는 것만으로는 부족하다(모델이 이름을 지어내 호출할 수 있다) — callTool에서도 막는다.
+ * 목록과 호출 모두 차단 목록을 우선 적용한다. 잘못된 설정은 권한을 주지 않는다.
  */
 function toolAllowed(def, name) {
-  if (Array.isArray(def?.toolsAllow)) return def.toolsAllow.includes(name);
-  if (Array.isArray(def?.toolsDeny)) return !def.toolsDeny.includes(name);
-  return true;
+  for (const list of [def?.toolsAllow,def?.toolsDeny]) {
+    if (list !== undefined && (!Array.isArray(list) || !list.every(tool=>typeof tool==="string"))) return false;
+  }
+  return !def?.toolsDeny?.includes(name) && (!def?.toolsAllow || def.toolsAllow.includes(name));
 }
 
 async function connectOne(def, ctx) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import { uiAlert, uiConfirm, uiPrompt } from "../lib/dialog";
 import { estimateCost, fmtUsd, loadGuard, priceFor, saveGuard, type CostGuard } from "../lib/cost";
@@ -121,7 +121,17 @@ function UsagePanel({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function TopBar() {
+export function TopBar({onLedger}:{onLedger:()=>void}) {
+  const menu=useRef<HTMLDialogElement>(null);
+  const [query,setQuery]=useState("");
+  const [width,setWidth]=useState(()=>window.innerWidth);
+  const compact=width<1350;
+  useEffect(()=>{
+    const resize=()=>setWidth(window.innerWidth);
+    window.addEventListener("resize",resize);
+    return ()=>window.removeEventListener("resize",resize);
+  },[]);
+  const reports=()=>useVE.getState().openDocViewer("reports");
   const [usageOpen, setUsageOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
@@ -265,6 +275,28 @@ export function TopBar() {
 
   const nameCounts = new Map<string, number>();
   for (const project of projects) nameCounts.set(project.name, (nameCounts.get(project.name) ?? 0) + 1);
+  const pages = [
+    ["office","사무실","팀 · 회의"], ["orch","작업판","오케스트레이션 · 역할 배정"],
+    ["chat","채팅","대화 · 파일 첨부"], ["data","데이터","밸런스 · Unity 씬 담당"],
+    ["gdd","기획서","GDD · 공동 편집"],
+  ] as const;
+  const destinations: [string,()=>void][] = [
+    ["보고서함 · 회의록과 검토 결과",reports], ["에셋 대장 · 원본과 리터치 비교",onLedger],
+    ["아트 보관함 · 시안 검색",()=>useVE.getState().openDocViewer("art")],
+    ...pages.map(([id,label,hint]):[string,()=>void]=>[label+" · "+hint,()=>switchView(id)]),
+    ["목표 · 완료 감독과 검증 기록",()=>{setGoalTarget(undefined);setGoalOpen(true)}],
+    ["시스템 · AI 연결과 백업",()=>window.dispatchEvent(new CustomEvent("ve:open-readiness"))],
+    ["게임 제작 스킬 · MCP 도구 서버",()=>setMcpOpen(true)],
+    ["승인 대기 · "+pendingApprovals+"건",()=>setApprovalsOpen(true)],
+    ["사용량 · 비용",()=>setUsageOpen(true)],
+    ["결정·기각 원장 · 금지 "+banCount+"건",()=>setLedgerOpen(true)],
+    ["납품물 · 파일 열기",()=>setDeliverOpen(true)],
+    ["발표자료 · 슬라이드",()=>setDeckOpen(true)],
+    ["기초 점검 · 기획서 누락",()=>setFundOpen(true)],
+    ["네이버 리서치 · 검색",()=>setNaverOpen(true)],
+  ];
+  const results=destinations.filter(([label])=>query.trim().toLowerCase().split(/\s+/).every(q=>label.toLowerCase().includes(q)));
+  const choose=(open:()=>void)=>{menu.current?.close();open()};
   return (
     <header className="topbar">
       <div className="brand">
@@ -289,74 +321,47 @@ export function TopBar() {
           🗑
         </button>
       </div>
-      <nav className="view-tabs">
-        <button className={view === "office" || view === "studio" ? "active" : ""} onClick={() => switchView("office")}>
-          🏢 <span className="lbl">사무실</span>
-        </button>
-        <button className={view === "orch" ? "active" : ""} onClick={() => switchView("orch")}>
-          🗂️ <span className="lbl">오케스트레이션</span>
-        </button>
-        <button className={view === "chat" ? "active" : ""} onClick={() => switchView("chat")}>
-          💬 <span className="lbl">채팅</span>
-        </button>
-        <button className={view === "data" ? "active" : ""} onClick={() => switchView("data")} title="게임 데이터 파일(JSON/CSV) — 방치형 등 데이터 주도 게임의 밸런스·경제 테이블을 모아 편집">
-          🧮 <span className="lbl">데이터</span>
-        </button>
-        <button className={view === "gdd" ? "active" : ""} onClick={() => switchView("gdd")} title="마스터 GDD — 팀이 작성하는 기획서 (사이드 상주 대신 전용 탭)">
-          📄 <span className="lbl">GDD</span>
-        </button>
+      <nav className="view-tabs" aria-label="작업 화면">
+        {pages.map(([id,label,hint])=>{
+          const active=view===id || (view==="studio"&&id==="office");
+          return <button key={id} title={hint} aria-current={active?"page":undefined}
+            className={active?"active":""} onClick={()=>switchView(id)}>{label}</button>;
+        })}
       </nav>
-      <div className="topbar-right">
-        <button className="badge" onClick={() => { setGoalTarget(undefined); setGoalOpen(true); }} title="목표 작업판 — 범위 승인·구독 실행·검증·복구·산출물">
+      <div className={width<640?"topbar-right view-tabs":"topbar-right"}>
+        {!compact&&<><button className="badge" onClick={reports}>보고서함</button>
+          <button className="badge" onClick={onLedger}>에셋 대장</button></>}
+        <button className="btn small" aria-haspopup="dialog" onClick={()=>{
+          setQuery(""); menu.current?.showModal();menu.current?.querySelector("input")?.focus();
+        }}>전체 메뉴</button>
+        {createPortal(<dialog ref={menu} aria-label="전체 메뉴" className="dialog-input" onKeyDown={e=>e.stopPropagation()}>
+          <div className={width<560?"knowledge-form":"dialog-box"}>
+            <strong className="dialog-title">어떤 작업을 할까요?</strong>
+            <input type="search" className="dialog-input" aria-label="메뉴 검색" placeholder="보고서, 에셋, 밸런스, MCP…"
+              value={query} onChange={e=>setQuery(e.target.value)}
+              onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing&&results.length===1)choose(results[0][1])}}/>
+            <button className="btn small" onClick={()=>menu.current?.close()}>메뉴 닫기</button>
+            {!results.length&&<p role="status">일치하는 메뉴가 없습니다. 검색어를 지워 다시 찾아보세요.</p>}
+            {results.map(([label,open])=><button className="btn" key={label} onClick={()=>choose(open)}>{label}</button>)}
+          </div>
+        </dialog>,document.body)}
+        {!compact&&<>
+        <button className="badge" onClick={() => { setGoalTarget(undefined); setGoalOpen(true); }} aria-label="목표 작업판" title="목표 작업판 — 범위 승인·구독 실행·검증·복구·산출물">
           🎯<span className="lbl"> 목표</span>
         </button>
-        <button className="badge" onClick={() => window.dispatchEvent(new CustomEvent("ve:open-readiness"))} title="시스템 상태센터 — 실행 환경·AI 연결·보안·백업·업데이트 관리">
+        <button className="badge" onClick={() => window.dispatchEvent(new CustomEvent("ve:open-readiness"))} aria-label="시스템 상태센터" title="시스템 상태센터 — 실행 환경·AI 연결·보안·백업·업데이트 관리">
           ⚙️<span className="lbl"> 시스템</span>
         </button>
         <button className="badge" onClick={() => setMcpOpen(true)} title="MCP 허브와 게임 제작 스킬" aria-label="MCP 도구 서버">
           🔌<span className="lbl"> MCP</span>
         </button>
+        </>}
         <button
           className={`badge approval-badge ${pendingApprovals > 0 ? "hot" : ""}`}
           onClick={() => setApprovalsOpen(true)}
-          title="승인 대기 — PM이 상신한 초중대 사항 결재함"
+          aria-label={"승인 대기 "+pendingApprovals+"건"} title="승인 대기 — PM이 상신한 초중대 사항 결재함"
         >
           🔔{pendingApprovals > 0 ? ` ${pendingApprovals}` : ""}
-        </button>
-        <button
-          className="badge naver-badge"
-          onClick={() => setNaverOpen(true)}
-          title="네이버 리서치 — 국내 블로그·카페·지식iN·뉴스 검색과 검색어 트렌드"
-        >
-          🔎<span className="lbl"> 네이버</span>
-        </button>
-        <button
-          className="badge deck-badge"
-          onClick={() => setDeckOpen(true)}
-          title="발표자료 — GDD를 게임 발표용 슬라이드(HTML·PDF·PPTX)로 생성. 디자인은 옵시디안에서 커스텀."
-        >
-          📊<span className="lbl"> 발표자료</span>
-        </button>
-        <button
-          className="badge fund-badge"
-          onClick={() => setFundOpen(true)}
-          title="기초 점검 — 기획서에 게임의 기초(핵심 루프·회복·사운드·접근성 등)가 빠지지 않았는지 점검"
-        >
-          🩺<span className="lbl"> 기초 점검</span>
-        </button>
-        <button
-          className="badge ledger-badge"
-          onClick={() => setLedgerOpen(true)}
-          title="결정·기각 원장 — 매 회의에 주입되는 확정 사항과 금지 항목. 여기서 등록한 금지는 팀이 다시 제안하지 않는다."
-        >
-          📒<span className="lbl"> 원장</span>{banCount > 0 ? ` ${banCount}` : ""}
-        </button>
-        <button
-          className="badge deliver-badge"
-          onClick={() => setDeliverOpen(true)}
-          title="납품물 — 이 프로젝트의 킷·아트·문서 산출물을 바로 보고 내려받기 (탐색기로 열기도 가능)"
-        >
-          📦<span className="lbl"> 납품물</span>
         </button>
         {/* 🗂️ 오류함 — 재시도(5초→2분)까지 실패한 호출이 있을 때만 보인다 */}
         {failures.length > 0 && (
@@ -373,9 +378,9 @@ export function TopBar() {
           🧠 {modelName}
         </span>
         {/* 좁아지면 숫자만 접고 🪙는 남긴다 — 이 배지가 사용량 패널을 여는 유일한 입구라 숨기면 안 된다 */}
-        <button className="badge usage-badge" onClick={() => setUsageOpen(true)} title="토큰 사용량·추정 비용·비용 가드 설정">
+        <button className="badge usage-badge" onClick={() => setUsageOpen(true)} aria-label="사용량과 비용" title="토큰 사용량·추정 비용·비용 가드 설정">
           🪙
-          <span className="lbl">
+          <span className="lbl" hidden={width<1650}>
             {" "}
             {usage.calls}회 · {(usage.input + usage.output).toLocaleString()}tk{usage.estimated ? "≈" : ""} · {costLabel}
           </span>
