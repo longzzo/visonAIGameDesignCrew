@@ -5,7 +5,7 @@ import { meshReworkRequests } from "../../shared/mesh-rework";
 import { pendingRestoreEvent } from "../../shared/asset-restore-review";
 import { originLabels as origins, recordedAiSource, traceAssetVersions } from "../../shared/asset-origin";
 import { assetLicense, fileLicenseStatus, licenseLabels } from "../../shared/asset-license";
-import { approvalBlockReason, alphaSummary, approvalBeforeRestore, assetVersionCsv, assetReviewReport, candidateLabel, candidateBuildComparisons, candidateTransfers, versionComments, commentRecordedAt, reviewSourceLabel, transferLoadingSummary } from "../lib/asset-review-report";
+import { requestLines, requestReviewLabel, approvalBlockReason, alphaSummary, approvalBeforeRestore, assetVersionCsv, assetReviewReport, candidateLabel, candidateBuildComparisons, candidateTransfers, versionComments, commentRecordedAt, reviewSourceLabel, transferLoadingSummary } from "../lib/asset-review-report";
 import { Markdown } from "./Markdown";
 import { useVE } from "../store";
 import { downloadBlob, downloadReport, saveReportWithReceipt, type ReportVaultReceipt } from "../lib/reports";
@@ -624,7 +624,7 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
   const reviewing = selected && !latest && selectedId !== record.approval?.candidateId;
   const prior = record.candidates.filter(image => image.id !== record.approval?.candidateId &&
     currentHistory.some(event => event.action === "approved" && event.candidateId === image.id));
-  const items = selected?.artRequest?.brief.split(/\r\n|[\n\r\u2028\u2029]/).filter(line => line.trim()) ?? [];
+  const items = requestLines(selected);
   const [checkedItems, setCheckedItems] = useState<boolean[]>([]);
   useEffect(() => {setCheckedItems([]); setReviewed(false);}, [record.revision,selectedId,baselineId,decisionAuthor]);
   const countChecked = items.filter((_,i) => checkedItems[i]).length;
@@ -789,12 +789,12 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
       {items.length > 0 && <fieldset>
         <legend>요청 반영 확인 · {countChecked}/{items.length}</legend>
         <p>이름을 먼저 적고 화면에서 확인한 줄만 체크하세요. 누락이 있으면 이유를 적어 반려하세요.</p>
-        {items.map((line,i) => <label className="block break-words" key={i}>
+        {items.map((line,i) => <p key={i}><label className="break-words">
           <input type="checkbox" checked={!!checkedItems[i]} disabled={!decisionAuthor.trim()} onChange={e => {
             const next = [...checkedItems]; next[i] = e.target.checked;
             setCheckedItems(next); setReviewed(false);
           }}/> {i+1}. {line}
-        </label>)}
+        </label></p>)}
       </fieldset>}
       <label>채택·반려 이유<textarea className="onb-key" value={notes} maxLength={2000} onChange={event => { setNotes(event.target.value); setReviewed(false); }} /></label>
       <label><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} />선택 버전의 화면·용도·규격·사용권을 직접 확인했습니다.</label>
@@ -818,7 +818,7 @@ export function AssetRetouchPanel({ project, record, busy, run, mutate, commentV
         const before = previousId ? record.candidates.find(image => image.id === previousId) : undefined;
         const after = event.restored && record.candidates.find(image => image.id === event.candidateId);
         return <li key={index}>{new Date(event.at).toLocaleString("ko-KR")} · {name} · {event.restored ? "복원" : event.action === "approved" ? "채택" : "반려"} · {event.notes || "당시 이벤트에 미기록"}
-          {event.requestReview && <p>요청 {event.requestReview.count}개 확인 기록 · {event.requestReview.sha.slice(0,12)}</p>}
+          {(retouch || event.requestReview) && <p>{requestReviewLabel(retouch,event)}</p>}
           {event.author && <p>결정 검토자 · {event.author}</p>}
           {event.comparisonBaselineId && <p>화면 비교 기준 · {candidateLabel(record, event.comparisonBaselineId)}</p>}
           {after && <RestoreComparison before={before} after={after} record={record} />}

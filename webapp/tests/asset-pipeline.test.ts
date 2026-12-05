@@ -1,7 +1,7 @@
 import { addRetouchComment } from "../server/asset-store.mjs";
 import { summarizeAsset } from "../server/asset-summary.mjs";
 import { parseDataCsv } from "../shared/data-csv";
-import { alphaSummary, assetVersionCsv, assetReviewReport } from "../src/lib/asset-review-report";
+import { requestReviewLabel, alphaSummary, assetVersionCsv, assetReviewReport } from "../src/lib/asset-review-report";
 import { assetLineage, recordedAiSource } from "../shared/asset-origin";
 import fs from "node:fs";
 import os from "node:os";
@@ -37,7 +37,21 @@ describe("에셋 명세·시안 검수·승인", () => {
     for (const patch of [{author:" "},{requestReview:undefined}, ...[{sha:"b"},{candidateId:"x"},{items:[true]},
       {items:[true,false]},{items:[true,"true"]}].map(p=>({requestReview:{...requestReview,...p}}))])
       await expect(submit(patch)).rejects.toThrow("수정 요청");
-    expect((await submit({})).history.at(-1)?.requestReview).toEqual({sha,count:2});
+    const saved = await submit({});
+    const child = saved.candidates[1], event = saved.history.at(-1)!;
+    expect(event.requestReview).toEqual({sha,count:2});
+    for (const report of [assetReviewReport(saved),assetVersionCsv(saved)]) {
+      expect(report).toContain("검토자 확인 기록 · 2/2");
+      expect(report).toContain(sha);
+      expect(report).not.toContain("테두리");
+    }
+    for (const patch of [{candidateId:"other"},{author:""}, {requestReview:{sha,count:1}},
+      {requestReview:{sha:"other",count:2}},{restored:true}])
+      expect(requestReviewLabel(child,{...event,...patch})).toContain("불일치");
+    const prior = {...event,requestReview:undefined};
+    expect(requestReviewLabel(child,prior)).toContain("당시 항목 확인 기록 없음");
+    expect(requestReviewLabel(child,{...prior,restored:true})).toContain("재확인 기록 없음");
+    expect(requestReviewLabel({...child,artRequest:undefined},prior)).toBe("대조한 요청 없음");
   });
   beforeEach(() => {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), "ve-assets-")); vi.stubEnv("VE_DATA_ROOT", temp);

@@ -90,6 +90,31 @@ function inspectionLabel(check: AssetRecord["candidates"][number]["inspection"])
   return "기록 없음";
 }
 
+type Candidate = AssetRecord["candidates"][number];
+type Decision = AssetRecord["history"][number];
+
+export function requestLines(image?: Candidate) {
+  return image?.artRequest?.brief.split(/\r\n|[\n\r\u2028\u2029]/).filter(line => line.trim()) ?? [];
+}
+
+export function requestReviewLabel(image?: Candidate, event?: Decision) {
+  const count = requestLines(image).length;
+  const review = event?.requestReview;
+  if (review) {
+    if (!count || !image?.retouch || event.action !== "approved" || event.restored || !event.author?.trim() ||
+        event.candidateId !== image.id || review.sha !== image.artRequest?.sha || review.count !== count)
+      return "요청 확인 기록 불일치 · 재검토 필요";
+    return "검토자 확인 기록 · " + count + "/" + count;
+  }
+  if (!image?.retouch) return "";
+  if (!image.artRequest) return "대조한 요청 없음";
+  if (!count) return "요청문 비어 있음";
+  if (!event) return "요청 검토 대기";
+  if (event.restored) return "이전 승인본 복원 · 항목 재확인 기록 없음";
+  if (event.action === "retouch_rejected") return "반려 · 항목 확인 기록 없음";
+  return "채택 당시 항목 확인 기록 없음";
+}
+
 export function assetVersionCsv(record: AssetRecord) {
   const headings = ["프로젝트", "에셋 ID", "에셋 제목", "대장 개정", "시안 번호", "파일명", "이미지 SHA-256", "기준 시안",
     "기록된 제작 방식", "계보에서 확인된 AI 사용", "리터치 담당자", "수정 내용", "제작 도구", "모델", "출처", "파일 사용권",
@@ -98,7 +123,7 @@ export function assetVersionCsv(record: AssetRecord) {
     "마지막 이미지 검토 결정", "결정 시각 (UTC)", "당시 검토 메모", "등록 당시 규격 검사", "규격 검사 오류",
     "시안 ID·해시 일치 Unity 복사 횟수", "마지막 복사 시각 (UTC)", "마지막 Unity 프로젝트", "마지막 Unity 상대 경로", "마지막 복사 당시 확인 범위",
     "아트 보관함 검색용 시안 참조", "Windows 실행 비교 기록 수", "Windows 실행 비교별 역할 · 빌드 GUID · 기록 ID",
-    "마지막 결정 당시 화면 비교 기준", "아트 보관함 검색용 비교 기준 참조", "마지막 결정 검토자"];
+    "마지막 결정 당시 화면 비교 기준", "아트 보관함 검색용 비교 기준 참조", "마지막 결정 검토자", "대조한 요청 SHA-256", "요청 항목 수", "마지막 결정의 요청 확인"];
   const lastDecision = new Map<string, AssetRecord["history"][number]>();
   for (const event of record.history) {
     if (event.candidateId && (event.action === "approved" || event.action === "retouch_rejected")) {
@@ -134,7 +159,7 @@ export function assetVersionCsv(record: AssetRecord) {
         const role = item.candidateIds.B === image.id ? "B" : "A";
         return [role === "A" ? "기준 A" : "리터치 B", item.report.builds[role].BuildGUID, item.id].join(" · ");
       }).join("\n"), decision?.comparisonBaselineId && candidateLabel(record, decision.comparisonBaselineId),
-      decision?.comparisonBaselineId && [record.project, record.id, decision.comparisonBaselineId].join("/"), decision?.author];
+      decision?.comparisonBaselineId && [record.project, record.id, decision.comparisonBaselineId].join("/"), decision?.author, image.artRequest?.sha, image.artRequest ? String(requestLines(image).length) : "", requestReviewLabel(image,decision)];
   });
   return spreadsheetCsv([headings, ...rows]);
 }
@@ -166,6 +191,7 @@ export function assetReviewReport(record: AssetRecord, { includeProjectPaths = f
       "기록된 제작 방식 · " + origins[image.origin ?? "unknown"],
       "계보에서 확인된 AI 사용 · " + (aiSource ? name(aiSource.id) : "확인된 기록 없음"),
       "제작 경로 · " + lineageLabels[lineage.status],
+      ...(image.artRequest ? ["수정 요청 · " + requestLines(image).length + "개 · SHA-256 " + image.artRequest.sha] : []),
       ...(edit ? ["리터치 담당자 · " + edit.artist, "수정 내용 · " + edit.notes] : []),
       "제작 도구 · " + image.provenance.tool, "출처 · " + (image.provenance.source || "미기록"),
       "기준 버전 포함 사용권 · " + rights[license.status] + (license.source && license.source !== image ? " · " + name(license.source.id) : ""),
@@ -212,7 +238,10 @@ ${event.notes}`) : []),
     const label = event.action === "restored_requires_review" ? "백업 복원 · 재검토 필요"
       : event.action === "mesh_review" ? (event.decision === "approved" ? "메시 승인" : "메시 반려")
       : event.action === "retouch_rejected" ? "반려" : event.restored ? "이전 승인본 복원" : "채택";
+    const reviewStatus = ["approved","retouch_rejected"].includes(event.action)
+      ? requestReviewLabel(record.candidates.find(image => image.id === event.candidateId), event) : "";
     lines.push(literal([new Date(event.at).toISOString() + " · " + label,
+      ...(reviewStatus ? [reviewStatus] : []),
       ...(event.candidateId ? [name(event.candidateId)] : []),
       ...((event.action === "approved" || event.action === "retouch_rejected") && event.author ? ["결정 검토자 · " + event.author] : []),
       ...(event.comparisonBaselineId ? ["화면 비교 기준 · " + name(event.comparisonBaselineId)] : []),

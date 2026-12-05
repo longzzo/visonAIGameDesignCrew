@@ -1,5 +1,5 @@
 Vision Engine — 설치 지원 AI에게 전달할 프롬프트
-2026-12-05 · Windows 앱 소스 4.5.124 · 정식 배포 전
+2026-12-05 · Windows 앱 소스 4.5.125 · 정식 배포 전
 
 공개 앱 소스의 브랜치는 deginer-test입니다. 새 폴더에 받을 때는 다음 명령을 사용하세요.
 git clone --branch deginer-test --single-branch https://github.com/longzzo/visonAIGameDesignCrew.git vision-engine
