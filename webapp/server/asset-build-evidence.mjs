@@ -43,6 +43,10 @@ function normalizeReport(report, record, candidateIds) {
     const build = builds[variant];
     requireEvidence(run?.variant === variant && run.assetId === record.id && run.inputSha256 === build.InputSHA256
       && run.unityVersion === build.Unity && sha256(run.screenshotSha256), key + " 실행 기록과 빌드가 일치하지 않습니다.");
+    for (const field of ["buildGuid", "BuildGUID"]) {
+      if (Object.hasOwn(run, field)) requireEvidence(run[field] === build.BuildGUID,
+        key + " 실행 기록의 빌드 GUID가 보고서와 다릅니다.");
+    }
     runs[key] = { variant, assetId: record.id, inputSha256: build.InputSHA256,
       unityVersion: build.Unity, screenshotSha256: run.screenshotSha256 };
     for (const field of ["observedParticles", "meshVertices", "spriteWidth", "spriteHeight"]) {

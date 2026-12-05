@@ -23,6 +23,32 @@ function readFrame(file: File) {
   });
 }
 
+function PlayerDataCheck({variant,hash,guid}:{variant:string;hash:string;guid:string}) {
+  const [status,setStatus]=useState("현재 파일 미확인");
+  const ticket=useRef(0);
+  async function check(file?:File) {
+    const n=++ticket.current;
+    if (!file) {setStatus("현재 파일 미확인");return;}
+    if (file.size>64*1024*1024 || !file.size) {setStatus("비어 있지 않은 64 MiB 이하 파일을 선택하세요.");return;}
+    setStatus("파일을 읽는 중…");
+    try {
+      const bytes=await file.arrayBuffer();
+      const digest=await crypto.subtle.digest("SHA-256",bytes);
+      const actual=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+      if(n===ticket.current) setStatus((actual===hash?"선택 파일 일치":"선택 파일 불일치")+" · "+file.name+
+        " · "+actual.slice(0,12)+" · "+new Date().toLocaleTimeString("ko-KR"));
+    } catch {if(n===ticket.current)setStatus("파일을 읽지 못했습니다. 다시 선택하세요.");}
+  }
+  return <fieldset className="knowledge-form">
+    <legend>빌드 {variant} · {guid}</legend>
+    <p>보고서 SHA-256 · <code>{hash.slice(0,32)}<wbr/>{hash.slice(32)}</code></p>
+    <input type="file" aria-label={"빌드 "+variant+" 플레이어 데이터"} onChange={event=>{
+      const file=event.target.files?.[0];event.target.value="";void check(file);
+    }}/>
+    <p role="status">{status}</p>
+  </fieldset>;
+}
+
 export function AssetBuildEvidencePanel({ project, record, busy, run, mutate }: {
   project: string;
   record: AssetRecord;
@@ -117,6 +143,14 @@ export function AssetBuildEvidencePanel({ project, record, busy, run, mutate }: 
           <p>비교 기준 A · {labels.A}</p>
           {parent && parent !== evidence.candidateIds.A && <p>리터치 작업의 시작 버전 · {candidateLabel(record, parent)}</p>}
           <p>보고서와 PNG 파일 대조 완료 · A 재실행 프레임 일치 · Unity {evidence.report.builds.A.Unity}</p>
+          <p>보관된 기록입니다. 현재 빌드에서 테스트를 새로 실행한 결과는 아닙니다.</p>
+          <details>
+            <summary>현재 PC의 플레이어 데이터 대조</summary>
+            <p>보고서 작성 때 해시를 구한 파일을 고르세요. 단일 파일이면 예를 들어 게임의 _Data 폴더 안 globalgamemanagers입니다. 여러 파일을 합쳐 계산한 값은 이 방법으로 확인할 수 없습니다.</p>
+            <p>파일은 업로드하지 않습니다. 선택 시점의 파일 하나만 비교하며 전체 빌드·화면·실행 여부는 별도 검증이 필요합니다.</p>
+            {(["A","B"] as const).map(side=><PlayerDataCheck key={side} variant={side}
+              hash={evidence.report.builds[side].PlayerDataSHA256} guid={evidence.report.builds[side].BuildGUID}/>)}
+          </details>
           {metrics.length > 0 && <table>
             <caption>Windows 플레이어 실행 보고서의 측정값</caption>
             <thead><tr><th scope="col">측정 항목</th><th scope="col">기준 A</th><th scope="col">리터치 B</th><th scope="col">A 재실행</th></tr></thead>
