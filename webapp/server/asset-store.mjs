@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { acquireWorkspaceLease } from "./workspace-lease.mjs";
+import { acquireWorkspaceLease, inspectWorkspaceLease, recoverWorkspaceLease } from "./workspace-lease.mjs";
 import { imageHeader, inspectAssetRaster } from "./handoff-image.mjs";
 import { prepareBuildEvidence, verifyBuildEvidence } from "./asset-build-evidence.mjs";
 import { FRAME_REPLY_PINS, reviewPacketKey } from "./asset-review-packet.mjs";
@@ -46,7 +46,17 @@ function file(project, id) {
   return path.join(folder(project), `${id}.json`);
 }
 function locked(project, fn) {
-  const lease = acquireWorkspaceLease(projectDirectory(project), { action: "asset-record", project });
+  const root = projectDirectory(project);
+  const acquire = () => acquireWorkspaceLease(root, { action: "asset-record", project });
+  let lease;
+  try { lease = acquire(); }
+  catch (error) {
+    const prior = inspectWorkspaceLease(root);
+    if (!prior || prior.alive || prior.externalPending || prior.childPid !== undefined ||
+        prior.owner?.action !== "asset-record" || prior.owner.project !== project) throw error;
+    recoverWorkspaceLease(root, prior.token);
+    lease = acquire();
+  }
   try { folder(project, true); return fn(); } finally { lease.release(); }
 }
 function write(record) {

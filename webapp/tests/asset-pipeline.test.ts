@@ -9,7 +9,7 @@ import path from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAsset, readAsset, listAssetSummaries, addAssetImage, copyGalleryAsset, approveAsset } from "../server/asset-store.mjs";
-import { acquireWorkspaceLease } from "../server/workspace-lease.mjs";
+import { acquireWorkspaceLease, inspectWorkspaceLease, recoverWorkspaceLease } from "../server/workspace-lease.mjs";
 import { createProjectBackup, restoreProjectBackup } from "../server/backup-store.mjs";
 
 describe("에셋 명세·시안 검수·승인", () => {
@@ -52,6 +52,22 @@ describe("에셋 명세·시안 검수·승인", () => {
     expect(requestReviewLabel(child,prior)).toContain("당시 항목 확인 기록 없음");
     expect(requestReviewLabel(child,{...prior,restored:true})).toContain("재확인 기록 없음");
     expect(requestReviewLabel({...child,artRequest:undefined},prior)).toBe("대조한 요청 없음");
+  });
+  it("종료된 동일 대장 작업만 복구하고 실행 중이거나 다른 작업의 잠금은 보존한다", async () => {
+    const {execFileSync} = await import("node:child_process");
+    const url = new URL("../server/workspace-lease.mjs",import.meta.url).href;
+    const abandoned = (action:string) => execFileSync(process.execPath,["--input-type=module","-e",
+      "import {acquireWorkspaceLease} from "+JSON.stringify(url)+"; acquireWorkspaceLease("+
+      JSON.stringify(directory())+","+JSON.stringify({action,project})+")"],{windowsHide:true});
+    const live = acquireWorkspaceLease(directory(),{action:"asset-record",project});
+    try {expect(() => createAsset(project,spec())).toThrow(/잠금/);} finally {live.release();}
+    abandoned("other");
+    const token = inspectWorkspaceLease(directory())!.token;
+    try {expect(() => createAsset(project,spec())).toThrow(/잠금/);}
+    finally {recoverWorkspaceLease(directory(),token);}
+    abandoned("asset-record");
+    expect(createAsset(project,spec()).revision).toBe(1);
+    expect(inspectWorkspaceLease(directory())).toBeNull();
   });
   beforeEach(() => {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), "ve-assets-")); vi.stubEnv("VE_DATA_ROOT", temp);
