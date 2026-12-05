@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { downloadBlob, downloadReport } from "../lib/reports";
 import { HandoffAnalysisPanel } from "./HandoffAnalysisPanel";
+import { estimateContextTokens } from "../lib/context";
 import { HandoffCoverage } from "./HandoffCoverage";
 import { HandoffImagePanel } from "./HandoffImagePanel";
 import { HandoffLockPanel } from "./HandoffLockPanel";
@@ -13,6 +14,38 @@ import { alternativeReplies, codexSessionConversation, conversationSections, sec
 const maxSourceBytes = 512 * 1024;
 
 type Summary = { id: string; title: string; status: string; itemCount: number };
+
+type ExportPreview = {markdown:string;compact:string};
+function HandoffSizes({record,disabled,read,run}:{
+  record:HandoffRecord;disabled:boolean;read:()=>Promise<ExportPreview>;run:(fn:()=>Promise<void>)=>Promise<void>
+}) {
+  const [preview,setPreview]=useState<ExportPreview>();
+  const original=useMemo(()=>record.source.messages.map(m=>m.text).join("\n"),[record]);
+  return <fieldset disabled={disabled} className="knowledge-form">
+    <legend>전달할 내용과 크기</legend>
+    <button className="btn" type="button" onClick={()=>void run(async()=>{
+      setPreview(undefined);setPreview(await read());
+    })}>전달 전 크기 비교</button>
+    {preview && <>
+      <p>텍스트 길이로 추정한 토큰입니다. 모델마다 실제 값은 다릅니다. 이미지와 외부 링크 본문은 포함하지 않습니다.</p>
+      <table><thead><tr><th>형식</th><th>바이트</th><th>예상 토큰</th></tr></thead>
+      <tbody>{[["원문 발화",original],["옵시디안 문서",preview.markdown],["간단 전달문",preview.compact]].map(([label,body])=>
+        <tr key={label}><th scope="row">{label}</th><td>{new Blob([body]).size.toLocaleString()}</td>
+          <td>{estimateContextTokens(body).toLocaleString()}</td></tr>)}</tbody></table>
+      {estimateContextTokens(preview.compact)>=estimateContextTokens(original) &&
+        <p>짧은 원문은 간단 전달문으로 바꿔도 예상 토큰이 줄지 않습니다.</p>}
+      <p>간단 전달문은 승인 항목의 ID·종류·비교 키·본문을 유지합니다. 원문 줄과 첨부 참조는 옵시디안 문서에서 같은 ID로 찾으세요. 앱으로 다시 가져올 때는 JSON을 사용하세요.</p>
+      <details><summary>간단 전달문 전문</summary><pre className="ds-result">{preview.compact}</pre></details>
+      <button className="btn small" type="button" onClick={()=>void run(async()=>{
+        const latest=await read();
+        if(latest.compact!==preview.compact||latest.markdown!==preview.markdown){
+          setPreview(undefined);throw Error("인계 내용이 바뀌었습니다. 다시 비교하세요.");
+        }
+        downloadBlob(new Blob([latest.compact],{type:"text/plain;charset=utf-8"}),record.id+"-r"+record.revision+".txt");
+      })}>간단 전달문 저장 (.txt)</button>
+    </>}
+  </fieldset>;
+}
 
 function SourceExcerpt({ source, lines }: { source: HandoffItem["source"]; lines?: string[] }) {
   const [open, setOpen] = useState(false);
@@ -278,6 +311,8 @@ export function HandoffPanel({ project, onGoalSeed }: { project: string; onGoalS
           const value = await request({ action: "goal-draft", id: record.id, revision: record.revision });
           if (alive.current) await onGoalSeed(value.seed);
         })}>승인한 인수인계를 새 목표 초안으로</button>
+        <HandoffSizes key={record.id+"/"+record.revision} record={record} disabled={!!locked} run={run}
+          read={()=>request({action:"approved-note",compare:true,id:record.id,revision:record.revision})}/>
         <button className="btn" disabled={locked} onClick={() => void run(async () => {
           const { markdown } = await request({ action: "approved-note", id: record.id, revision: record.revision });
           downloadReport({ agent: "pm", title: "개발-인수인계-" + record.id + "-r" + record.revision, ts: record.updatedAt, markdown });

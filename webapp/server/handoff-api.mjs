@@ -80,6 +80,14 @@ export function handoffApiPlugin({ resolveVault = () => null } = {}) {
               const checked = approvedHandoffItems(project,{id:record.id,revision:record.revision,
                 originalHash:record.source.originalHash,itemIds:record.approvedIds});
               const markdown = approvedNote({...checked.record,items:checked.items});
+              if (input.compare === true) {
+                const compact = [
+                  record.id+" r"+record.revision+" · 참고용. 실행·테스트 미검증. 첨부 제외.",
+                  ...checked.items.map(item => JSON.stringify([item.id,kindLabels[item.kind],
+                    ...(item.key ? [item.key] : []),item.text]))
+                ].join("\n");
+                return reply(200, {ok:true,markdown,compact});
+              }
               if (input.vault !== true) return reply(200, { ok: true, markdown });
               const vault = resolveVault();
               if (!vault) return reply(400, { ok: false, error: "연결된 옵시디안 볼트가 없습니다. Markdown 파일로 저장할 수 있습니다." });
