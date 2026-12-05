@@ -1,3 +1,4 @@
+import { RegionReview } from "./RegionReview";
 import { measurePixelChanges } from "../lib/pixel-changes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FrameInvites, type GuestPoint } from "./FrameInvites";
@@ -250,7 +251,7 @@ export function AssetFrameReview({ endpoint, evidence, labels, related, names, o
         </div>
       </fieldset>}
     </details>
-    <p className="dim">화면을 클릭해 검토 위치를 고르세요. 키보드로 화면 버튼을 누르면 중앙에서 시작합니다.</p>
+    <p className="dim">화면을 클릭하면 같은 위치의 명암과 윤곽을 비교하고 주석을 남길 수 있습니다. 키보드로 화면 버튼을 누르면 중앙에서 시작합니다.</p>
     {(point || active && !active.resolution) && <label>검토자 표시 이름
       <input className="onb-key" maxLength={80} disabled={busy} value={author} onChange={event => setAuthor(event.target.value)} />
     </label>}
@@ -262,6 +263,7 @@ export function AssetFrameReview({ endpoint, evidence, labels, related, names, o
             onChange={event => { if (event.target.value !== "") setPoint({ ...point, [axis]: position(Number(event.target.value) / 100) }); }} />
         </label>)}
       </div>
+      <RegionReview images={images.current} x={point.x} y={point.y} notes={notes} append={text=>editFrame(point.variant,text)} />
       <label>프레임 검토 메모<textarea className="onb-key" value={notes} maxLength={1200} onChange={event => editFrame(point.variant, event.target.value)} /></label>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         <button className="btn primary" type="button" disabled={!author.trim() || !notes.trim()} onClick={() => void run(submit)}>프레임 주석 저장</button>
