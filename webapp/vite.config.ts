@@ -1,3 +1,4 @@
+import {withSourceMetadata} from "./server/psd-layers.mjs";
 import { documentInvites } from "./server/document-invites.ts";
 import { legacyAssetReview } from "./server/asset-report-reference.mjs";
 import { readAsset } from "./server/asset-store.mjs";
@@ -2356,7 +2357,7 @@ function reportsApiPlugin(): Plugin {
                 } else {
                   assetReview = { id: record.id, revision: record.revision,
                   ...(record.approval && { approvedCandidateId: record.approval.candidateId }) };
-                  markdown = assetReviewReport(record);
+                  markdown = assetReviewReport(withSourceMetadata(record));
                 }
               }
               // 분류(선택) — spec(명세서)·minutes(회의록)·report. 미지정 시 발행·UI가 제목으로 분류한다.

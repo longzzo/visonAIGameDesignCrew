@@ -10,3 +10,12 @@ export function inspectPsdLayers(data){
   }));
   return {...result,layers};
 }
+
+export function withSourceMetadata(record){
+  if(!record.editableSources)return record;
+  const editableSources=record.editableSources.map(({base64,psd:_,...metadata})=>
+    metadata.name.toLowerCase().endsWith(".psd")
+      ? {...metadata,psd:inspectPsdLayers(Buffer.from(base64,"base64"))}
+      : metadata);
+  return {...record,editableSources};
+}

@@ -470,12 +470,24 @@ export function AssetRecordReports({ project, record, busy, run }: {
 }) {
   const [savedReport, setSavedReport] = useState<{ revision: number; ts: number; vault: ReportVaultReceipt } | null>(null);
   const [reportHistory, setReportHistory] = useState<{ ts: number; revision: number; title: string }[] | null>(null);
-  async function loadReportHistory() {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [historyError, setHistoryError] = useState(false);
+  useEffect(() => {
+    if (!historyOpen || busy) return;
+    const request = new AbortController();
+    setReportHistory(null);
+    setHistoryError(false);
     const query = new URLSearchParams({ project, asset: record.id, includeMeasurements: "1" });
-    const response = await fetch("/api/reports?" + query, { cache: "no-store" });
-    if (!response.ok) throw new Error("이 에셋의 보고서를 불러오지 못했습니다.");
-    setReportHistory((await response.json()).reports);
-  }
+    void fetch("/api/reports?" + query, {cache:"no-store", signal:request.signal})
+      .then(async response => {
+        if (!response.ok) throw Error();
+        const { reports } = await response.json();
+        if (!request.signal.aborted) setReportHistory(reports);
+      })
+      .catch(() => { if (!request.signal.aborted) setHistoryError(true); });
+    return () => request.abort();
+  }, [historyOpen, busy, project, record.id, savedReport?.ts, refresh]);
   const [showReport, setShowReport] = useState(false);
   const [reportSnapshot, setReportSnapshot] = useState<AssetRecord | null>(null);
   async function latestReportRecord(): Promise<AssetRecord> {
@@ -510,12 +522,13 @@ export function AssetRecordReports({ project, record, busy, run }: {
       if (savedReport?.revision === latest.revision) return;
       const receipt = await saveReportWithReceipt(project, "art", `에셋 수정 이력 · ${latest.spec.title} · v${latest.revision}`, "", "report", { id: latest.id, revision: latest.revision });
       setSavedReport({ revision: latest.revision, ...receipt });
-      if (reportHistory) await loadReportHistory();
+
     })}>현재 수정 이력을 보고서함에 저장</button>
     {savedReport && <ArtReportReceipt project={project} receipt={savedReport} label={`v${savedReport.revision}`} busy={busy} run={run} />}
-    <details onToggle={event => { if (event.currentTarget.open) void run(loadReportHistory); }}>
+    <details onToggle={event => setHistoryOpen(event.currentTarget.open)}>
       <summary>이 에셋의 수정 이력·측정 보고서</summary>
-      <button type="button" className="btn tiny" disabled={busy} onClick={() => void run(loadReportHistory)}>보고서 목록 새로고침</button>
+      <button type="button" className="btn tiny" disabled={busy} onClick={() => setRefresh(n=>n+1)}>보고서 목록 새로고침</button>
+      {!reportHistory && <p role="status">{historyError?"목록을 불러오지 못했습니다. 새로고침해 주세요.":busy?"작업이 끝나면 목록을 갱신합니다.":"보고서 목록을 불러오는 중입니다."}</p>}
       {reportHistory && (reportHistory.length ? <ul>{reportHistory.map(report => <li key={report.ts}>
         <button type="button" className="btn" disabled={busy} onClick={() => void run(() => openArtReport(project, report.ts))}>
           {report.title} · 대장 개정 {report.revision} · {new Date(report.ts).toLocaleString("ko-KR")} 열기
