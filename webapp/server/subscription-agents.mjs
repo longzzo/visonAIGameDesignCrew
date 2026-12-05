@@ -90,7 +90,9 @@ export function findCodexExecutable() {
     ? roots.map((root) => path.join(root, "node_modules", "@openai", platform[0], "vendor", platform[1], "bin", platform[2]))
     : [];
   const direct = firstExisting([process.env.VE_CODEX_CLI, ...bundled]);
-  return direct || where(process.platform === "win32" ? "codex.exe" : "codex");
+  const cli = direct || where(process.platform === "win32" ? "codex.exe" : "codex");
+  return process.platform === "win32" && cli?.length >= 248 && path.isAbsolute(cli)
+    ? path.toNamespacedPath(cli) : cli;
 }
 
 function capture(command, args, { env, timeoutMs = 5_000, cwd } = {}) {
@@ -169,6 +171,10 @@ export async function checkCodexSubscription() {
     capture(executable, ["--version"], { env }),
     capture(executable, ["login", "status"], { env }),
   ]);
+  if (versionResult.code !== 0 && authResult.code !== 0) {
+    return {installed:true, authenticated:false, subscription:false, version:"", authMethod:"none",
+      detail:versionResult.timedOut ? "Codex 실행 확인 시간 초과 · 다시 확인하세요." : "Codex를 실행하지 못했습니다. 설치 경로와 파일 차단 여부를 확인하세요."};
+  }
   const output = `${authResult.stdout || ""}\n${authResult.stderr || ""}`.trim();
   const authenticated = authResult.code === 0;
   const subscription = authenticated && /ChatGPT/i.test(output) && !/API key/i.test(output);

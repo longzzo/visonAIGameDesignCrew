@@ -1539,6 +1539,19 @@ handleTrusted("ve:hashSelectedInstaller", async (_event, selectedPath) => {
 handleTrusted("ve:codexLogin", async () => {
   const cli = findCodexNativeExecutable();
   if (!cli) return { ok: false, error: "설치본에서 이 PC용 Codex 실행 파일을 찾지 못했습니다." };
+  // Windows PowerShell 5 cannot dispatch executable paths beyond MAX_PATH.
+  if (process.platform === "win32" && cli.length >= 248) {
+    return new Promise(resolve => {
+      const child = spawn(path.toNamespacedPath(cli), ["login"], {
+        shell:false, windowsHide:true, detached:true, stdio:"ignore"
+      });
+      child.once("error", () => resolve({ok:false,error:"Codex를 시작하지 못했습니다. 설치 경로와 실행 권한을 확인하세요."}));
+      child.once("spawn", () => {
+        child.unref();
+        resolve({ok:true,message:"Codex 로그인을 시작했습니다. 기본 브라우저에서 로그인한 뒤 연결 상태를 다시 확인하세요. 브라우저가 열리지 않으면 짧은 경로에 설치해 다시 시도하세요."});
+      });
+    });
+  }
   try {
     if (process.platform === "win32") {
       const child = spawn("powershell.exe", [

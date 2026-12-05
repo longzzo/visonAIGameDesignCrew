@@ -2,14 +2,14 @@ export const providerNames: Record<string, string> = { claude: "Claude", codex: 
 export type Provider = "claude" | "codex";
 export async function openSubscriptionLogin(provider: Provider): Promise<string> {
   const desktop = (window as Window & { veDesktop?: {
-    codexLogin?: () => Promise<{ ok: boolean; error?: string }>;
-    claudeLogin?: () => Promise<{ ok: boolean; error?: string }>;
+    codexLogin?: () => Promise<{ ok: boolean; error?: string; message?:string }>;
+    claudeLogin?: () => Promise<{ ok: boolean; error?: string; message?:string }>;
   } }).veDesktop;
   const open = provider === "codex" ? desktop?.codexLogin : desktop?.claudeLogin;
   if (!open) return `PC 앱에서 로그인하거나 터미널에서 ${provider === "codex" ? "codex login" : "claude auth login --claudeai"}을 실행하세요.`;
   try {
     const result = await open();
-    return result?.ok ? "로그인 창을 열었습니다. 로그인을 마친 뒤 연결 상태를 다시 확인하세요."
+    return result?.ok ? result.message || "로그인 창을 열었습니다. 로그인을 마친 뒤 연결 상태를 다시 확인하세요."
       : result?.error || "로그인 창을 열지 못했습니다.";
   } catch (e) {
     return e instanceof Error ? e.message : "로그인 창을 열지 못했습니다.";
