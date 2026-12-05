@@ -21,18 +21,28 @@ export interface McpFlatTool {
   description: string;
   inputSchema?: unknown;
 }
+export interface McpRecovery {
+  workdir: string; token: string; server: string; tool: string; startedAt: number; ownerAlive: boolean; canRecover: boolean;
+}
 
 /** agentId를 주면 그 에이전트에게 실제 배정된 도구만 돌려준다(배정이 다르므로 개수가 다르다) */
 export async function fetchMcp(
   agentId?: string
-): Promise<{ servers: McpServerStatus[]; tools: McpFlatTool[]; assignments?: Record<string, string[]>; boundProject?: string | null }> {
+): Promise<{ servers: McpServerStatus[]; tools: McpFlatTool[]; assignments?: Record<string, string[]>; boundProject?: string | null; recovery?: McpRecovery[]; error?: string }> {
   try {
     const r = await fetch(agentId ? `/api/mcp?agent=${encodeURIComponent(agentId)}` : "/api/mcp");
-    if (!r.ok) return { servers: [], tools: [] };
+    if (!r.ok) { const data = await r.json().catch(() => ({})); return { servers: [], tools: [], error: data.error || "MCP 상태를 읽지 못했습니다." }; }
     return await r.json();
   } catch {
-    return { servers: [], tools: [] };
+    return { servers: [], tools: [], error: "MCP 서버에 연결하지 못했습니다." };
   }
+}
+
+export async function recoverMcp(record: McpRecovery): Promise<void> {
+  const response = await fetch("/api/mcp/recover", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workdir: record.workdir, token: record.token, externalStopped: true }) });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error(result.error || "MCP 실행 잠금 복구에 실패했습니다.");
 }
 
 export async function reconnectMcp(): Promise<McpServerStatus[]> {

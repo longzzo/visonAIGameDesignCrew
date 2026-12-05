@@ -2,6 +2,8 @@
 // 게이트웨이 연결 · 프로젝트 · 채팅(영속) · 오케스트레이션 대화 피드(영속) · 교차 검토 루프 · GDD(버전 히스토리)
 
 import { create } from "zustand";
+import { classifySimpleRequest } from "../shared/simple-routing.mjs";
+import type { ChatFile } from "../shared/chat-files";
 import { gateway, type EventFrame, type RunUsage, type RunResult } from "./lib/gateway";
 import {
   AGENTS,
@@ -77,7 +79,7 @@ import {
 } from "./lib/agents";
 import { fetchGrowth, postGrowth, setGrowthCache, XP_RULES, type GrowthMap } from "./lib/growth";
 import { semanticRecallBlock } from "./lib/memory";
-import { buildBudgetedContext, DEFAULT_CONTEXT_POLICY, getContextSnapshot } from "./lib/context";
+import { buildBudgetedContext, DEFAULT_CONTEXT_POLICY, getContextSnapshot, fetchMeetingHandoffContext, type ContextBlock } from "./lib/context";
 import { designRecallBlock } from "./lib/designIntel";
 import { emptyUsageSummary, loadUsage, recordUsage, type UsageSummary } from "./lib/usage";
 import {
@@ -105,7 +107,7 @@ import {
   getObsidianStatus,
   listObsidianLearnNotes,
   fetchObsidianNote,
-  librarianBlock,
+  librarianContextBlocks,
   styleBlock,
   type ObsidianStatus,
   type ObsidianNoteInfo,
@@ -154,10 +156,15 @@ import {
   type DecisionItem,
 } from "./lib/kit";
 import { notify } from "./lib/notify";
+import { uiAlert } from "./lib/dialog";
+import type { GddConflict, GddResolution } from "../shared/gdd-edit";
 import balanceSkillMd from "./skills/balancing-sheet.md?raw";
 import {
   fetchGdd,
   saveGdd,
+  GddEditConflictError,
+  persistGddDraft,
+  readGddDraft,
   replaceSection,
   getSectionBody,
   sanitizeAgentOutput,
@@ -195,6 +202,11 @@ export interface ChatMessage {
   streaming?: boolean;
   error?: boolean;
   ts: number;
+  files?: ChatFile[];
+  localAttachments?: boolean;
+  responseModel?: string;
+  responseProvider?: string;
+  requestCounts?: { calls: number; subscriptionCalls: number; failedCalls?: number };
 }
 
 /** 오케스트레이션 대화 피드의 말풍선 하나 — 에이전트들이 주고받는 자연어 메시지 */
@@ -204,6 +216,7 @@ export interface FeedMsg {
   to?: string; // agentId
   kind: "request" | "instruction" | "draft" | "review" | "revision" | "summary" | "status" | "error" | "talk";
   text: string;
+  reportTs?: number;
   ts: number;
 }
 
@@ -278,12 +291,14 @@ interface VEState {
   healthRunning: boolean;
 
   reports: ReportInfo[];
+  reportListStatus: "idle" | "loading" | "ready" | "error";
   reportBusy: Record<string, boolean>;
   reportPreview: ReportDoc | null;
   /** 읽은 보고서 ts 목록 (프로젝트별 localStorage 영속) — 사이드바 미확인 배지용 */
   readReports: number[];
   /** 보고서 → GDD 반영 전 PM 가치검증 상태 */
   reportVerify: {
+    project: string;
     ts: number;
     agentId: string;
     title: string;
@@ -321,7 +336,8 @@ interface VEState {
   profileAgent: string | null;
 
   /** 전체화면 문서 뷰어 (GDD·보고서·아트 보관함) — 어디서든 열 수 있는 전역 모달 */
-  docViewer: "gdd" | "reports" | "art" | null;
+  restoredArtProject: string | null;
+  docViewer: "gdd" | "reports" | "art" | "playtests" | "steam" | null;
   /** 아트 스튜디오(아트 인턴 SD 작업실) 모달 열림 */
   artStudioOpen: boolean;
 
@@ -433,8 +449,13 @@ interface VEState {
 
   gdd: string;
   gddMtime: number;
+  gddRevision: string;
   gddEditing: boolean;
   gddDraft: string;
+  gddEditBase: string;
+  gddEditConflict: { revision: string; items: GddConflict[] } | null;
+  gddNotice: string;
+  gddError: string;
   gddSaving: boolean;
   gddVersions: GddVersion[];
   gddPreview: { ts: number; markdown: string } | null;
@@ -457,7 +478,7 @@ interface VEState {
   renameProjectAction: (name: string) => Promise<void>;
   deleteProjectAction: (id: string) => Promise<void>;
 
-  sendChat: (text: string) => Promise<void>;
+  sendChat: (text: string, files?: ChatFile[], publicEvaluation?: boolean, localAttachments?: boolean) => Promise<void>;
   newChatSession: (id: string) => void;
   /** 1:1 대화의 마지막 결론을 PM에게 검증 요청 */
   requestPmVerify: (agentId: string) => Promise<void>;
@@ -485,7 +506,7 @@ interface VEState {
   /** 개인 단위 정식 보고서(명세서) 생성 — 현재 GDD 전문을 근거로 작성해 프로젝트에 저장 */
   generateReport: (agentId: string, topic: string) => Promise<void>;
   loadReports: () => Promise<void>;
-  openReport: (ts: number) => Promise<void>;
+  openReport: (ts: number, showViewer?: boolean) => Promise<void>;
   closeReportPreview: () => void;
   removeReport: (ts: number) => Promise<void>;
 
@@ -518,7 +539,7 @@ interface VEState {
   closeProfile: () => void;
 
   /** 전체화면 문서 뷰어 열기/닫기 + 아트 스튜디오 토글 */
-  openDocViewer: (t: "gdd" | "reports" | "art") => void;
+  openDocViewer: (t: "gdd" | "reports" | "art" | "playtests" | "steam", restoredArtProject?: string) => void;
   closeDocViewer: () => void;
   setArtStudioOpen: (b: boolean) => void;
 
@@ -638,15 +659,19 @@ interface VEState {
   loadGdd: () => Promise<void>;
   setGddEditing: (b: boolean) => void;
   setGddDraft: (t: string) => void;
-  saveGddDraft: () => Promise<void>;
+  discardGddDraft: () => void;
+  saveGddDraft: (resolution?: GddResolution) => Promise<void>;
   loadGddVersions: () => Promise<void>;
   previewGddVersion: (ts: number) => Promise<void>;
   closeGddPreview: () => void;
-  restoreGdd: (ts: number) => Promise<void>;
+  restoreGdd: (ts: number, revision: string) => Promise<void>;
 }
 
 let initialized = false;
 let gddQueue: Promise<void> = Promise.resolve();
+let nextGddSave = 0;
+let gddHistoryRequest = 0;
+let gddPreviewRequest = 0;
 let persistQueue: Promise<void> = Promise.resolve();
 let feedSeq = 0;
 /**
@@ -687,6 +712,9 @@ function estimateTokens(text: string): number {
   return Math.max(1, Math.round(text.length / 2.5));
 }
 
+let reportRequest = 0;
+let reportListRequest = 0;
+let reportVerifyRequest = 0;
 export const useVE = create<VEState>()((set, get) => {
   const setAgentStatus = (id: string, st: AgentStatus) =>
     set((s) => ({ agentStatus: { ...s.agentStatus, [id]: st } }));
@@ -703,7 +731,8 @@ export const useVE = create<VEState>()((set, get) => {
     set((s) => ({ feed: [...s.feed.slice(-399), full] }));
     const project = get().activeProject;
     if (project) {
-      persistQueue = persistQueue.then(() => saveFeedHistory(project, get().feed));
+      const feed = get().feed;
+      persistQueue = persistQueue.then(() => saveFeedHistory(project, feed));
     }
   };
 
@@ -853,8 +882,14 @@ export const useVE = create<VEState>()((set, get) => {
     setAgentStatus(lead.id, "done");
     get().recordGrowth(lead.id, "conclusion");
     const title = `협업 결론 — ${topic.slice(0, 40)}${topic.length > 40 ? "…" : ""}`;
-    await saveReport(project, lead.id, title, `# ${title}\n\n## 결론\n${conclusion}\n\n## 대화 전문\n${transcript}`);
+    const reportTs = await saveReport(project, lead.id, title, `# ${title}\n\n## 결론\n${conclusion}\n\n## 대화 전문\n${transcript}`);
     await get().loadReports();
+    if (get().activeProject === project) pushFeed({
+      from: "system",
+      reportTs,
+      kind: "status",
+      text: "📋 협업 결론이 보고서함에 저장되었습니다 — PM 가치검증을 거쳐 GDD에 반영할 수 있습니다.",
+    });
     // 협업 결론도 결정사항 원장에 적립 (백그라운드)
     void (async () => {
       try {
@@ -873,11 +908,7 @@ export const useVE = create<VEState>()((set, get) => {
     } finally {
       set({ meetingMembers: [] });
     }
-    pushFeed({
-      from: "system",
-      kind: "status",
-      text: "📋 협업 결론이 보고서함에 저장되었습니다 — PM 가치검증을 거쳐 GDD에 반영할 수 있습니다.",
-    });
+
   };
 
   /** 프로젝트의 저장된 채팅을 (아직 안 불렀으면) 불러온다 */
@@ -1088,7 +1119,9 @@ export const useVE = create<VEState>()((set, get) => {
       }
     };
     let r = await attempt(tag);
+    let attempts = 1;
     for (let i = 0; i < waits.length; i++) {
+      if (r.text.includes("[AI_PAUSED]")) { set({ stopRequested: true }); break; }
       if (!isGatewayErrorText(sanitizeAgentOutput(r.text)) || signal?.aborted) return r;
       // 모델이 제공자에서 내려간 경우(410/404)는 기다린다고 살아나지 않는다 — 즉시 멈추고 사실대로 말한다.
       // 실사고 2026-07-29: 팀원 30명이 배정된 NVIDIA qwen 모델이 카탈로그에서 사라졌는데,
@@ -1110,6 +1143,7 @@ export const useVE = create<VEState>()((set, get) => {
       await abortableSleep(waits[i], signal);
       if (signal?.aborted) return r;
       r = await attempt(`${tag}-retry${i + 1}`);
+      attempts++;
     }
     // 여기까지 왔으면 재시도를 다 쓰고도 실패 — 오류함에 보관해 오너가 나중에 물어볼 수 있게 한다.
     const finalText = sanitizeAgentOutput(r.text);
@@ -1119,14 +1153,14 @@ export const useVE = create<VEState>()((set, get) => {
         agentName: name,
         tag,
         phase: get().cards[agentId]?.phase ?? "",
-        attempts: waits.length + 1,
+        attempts,
         error: finalText.slice(0, 600),
-        prompt: prompt.slice(0, 800),
+        prompt: prompt.slice(0, finalText.includes("[AI_PAUSED]") ? 120_000 : 800),
       });
       pushFeed({
         from: "system",
         kind: "error",
-        text: `🗂️ ${name} 호출이 ${waits.length + 1}회 시도 후에도 실패해 오류함에 보관했습니다 — 상단 🗂️ 에서 확인하세요.`,
+        text: finalText.includes("[AI_PAUSED]") ? `⏸️ AI 연결을 기다리며 중지했습니다. 요청을 오류함에 보관합니다. 로그인·한도 회복 또는 대체 연결 후 ‘보낸 지시’를 확인해 다시 실행하세요.` : `🗂️ ${name} 호출이 ${attempts}회 시도 후에도 실패해 오류함에 보관했습니다 — 상단 🗂️ 에서 확인하세요.`,
       });
     }
     return r;
@@ -1165,7 +1199,7 @@ export const useVE = create<VEState>()((set, get) => {
     view: ((): View => {
       try {
         const v = localStorage.getItem("ve-last-view");
-        if (v === "studio" || v === "orch" || v === "chat" || v === "office" || v === "data") return v;
+        if (v === "studio" || v === "orch" || v === "chat" || v === "office" || v === "data" || v === "gdd") return v;
       } catch {
         /* noop */
       }
@@ -1215,7 +1249,7 @@ export const useVE = create<VEState>()((set, get) => {
     agentHealth: {},
     healthRunning: false,
 
-    reports: [],
+    reports: [], reportListStatus: "idle",
     reportBusy: {},
     reportPreview: null,
     readReports: [],
@@ -1250,6 +1284,7 @@ export const useVE = create<VEState>()((set, get) => {
     officeBgPhase: "",
     profileAgent: null,
     docViewer: null,
+    restoredArtProject: null,
     artStudioOpen: false,
     commScope: loadCommScopes(),
     rosterVersion: 0,
@@ -1317,8 +1352,13 @@ export const useVE = create<VEState>()((set, get) => {
 
     gdd: "",
     gddMtime: 0,
+    gddRevision: "",
     gddEditing: false,
     gddDraft: "",
+    gddEditBase: "",
+    gddEditConflict: null,
+    gddNotice: "",
+    gddError: "",
     gddSaving: false,
     gddVersions: [],
     gddPreview: null,
@@ -1399,7 +1439,7 @@ export const useVE = create<VEState>()((set, get) => {
       });
       setInterval(() => {
         const st = get();
-        if (!st.gddEditing && !st.gddSaving && !st.gddPreview && st.activeProject) void st.loadGdd();
+        if (!st.gddSaving && !st.gddPreview && st.activeProject) void st.loadGdd();
       }, 4000);
       // 3D 사무실 실황 릴레이 — 회의 도는 탭은 발행, 나머지 탭은 미러 (탭 간 회의 집결 공유)
       setInterval(() => {
@@ -1542,6 +1582,9 @@ export const useVE = create<VEState>()((set, get) => {
 
     setActiveProject: async (id) => {
       if (id === get().activeProject) return;
+      reportRequest++;
+      gddHistoryRequest++;
+      gddPreviewRequest++;
       localStorage.setItem("ve-active-project", id);
       void touchProject(id); // 서버에도 남긴다 — 데스크톱 앱↔브라우저 간 선택 유실 방지(C-2)
       set({
@@ -1553,10 +1596,18 @@ export const useVE = create<VEState>()((set, get) => {
         agentStatus: {},
         gdd: "",
         gddMtime: 0,
+        gddRevision: "",
         gddEditing: false,
+        gddDraft: "",
+        gddEditBase: "",
+        gddEditConflict: null,
+        gddSaving: false,
+        gddNotice: "",
+        gddError: "",
         gddVersions: [],
         gddPreview: null,
-        reports: [],
+        reports: [], reportListStatus: "idle",
+        readReports: loadReadSet(id),
         reportBusy: {},
         reportPreview: null,
         artImages: [],
@@ -1608,34 +1659,47 @@ export const useVE = create<VEState>()((set, get) => {
 
     /* ── 채팅 (프로젝트별 서버 저장) ───────────────── */
 
-    sendChat: async (text) => {
+    sendChat: async (text, files = [], publicEvaluation = false, localAttachments = false) => {
       const id = get().activeAgent;
       if (get().chatBusy[id]) return;
       const project = get().activeProject || "np";
       const epoch = get().chatEpoch[id] ?? 1;
-      const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, ts: Date.now() };
+      const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", text, ts: Date.now(), ...(files.length ? { files } : {}),
+        ...(localAttachments && files.length ? { localAttachments: true } : {}) };
+      const isCurrent = () => (get().activeProject || "np") === project
+        && (get().chatEpoch[id] ?? 1) === epoch && (get().chats[id] ?? []).some(message => message.id === userMsg.id);
       set((s) => ({
         chats: { ...s.chats, [id]: [...(s.chats[id] ?? []), userMsg] },
         chatBusy: { ...s.chatBusy, [id]: true },
       }));
+      if (files.length) persistChat(id);
       setAgentStatus(id, "running");
       try {
         // 화면엔 오너가 친 원문(userMsg)이 그대로 남고, 게이트웨이에는 현재 상황 + 답변 규칙을 붙여 보낸다.
         // 맨 질문만 보내면 상태 질문에서 에이전트가 도구를 뒤지다 답을 못 쓰고 incomplete_turn으로 끝난다.
         const agent = AGENT_MAP[id];
-        const prompt = agent ? chatPrompt(agent, buildStudioContext(), text) : text;
-        const { result } = await gateway.sendChat(id, prompt, `web-${project}-${epoch}`);
+        const simpleKind = classifySimpleRequest(text, files.some(file => file.kind === "image"))
+          ?? (localAttachments && files.length ? "summarize" : undefined);
+        // 본문을 직접 준 요약·분류에는 스튜디오 상태와 일반 대화용 답변 규칙이 필요하지 않다.
+        const hasSimpleSource = simpleKind && (files.length > 0 || /[\n\r:：]\s*\S/u.test(text.trim()));
+        const allowEvaluation = publicEvaluation && !!simpleKind && !files.length;
+        const prompt = agent && !hasSimpleSource && !allowEvaluation
+          ? (simpleKind === "summarize" ? text + "\n" : "") + chatPrompt(agent, buildStudioContext(), text, files.length > 0) : text;
+        const selection = files.length ? { project, ids: files.map(file => file.id), ...(localAttachments && { localOnly: true }) } : undefined;
+        const { result } = await gateway.sendChat(id, prompt, `web-${project}-${epoch}`,
+          simpleKind, selection, allowEvaluation);
+        if (!isCurrent()) return;
         set((s) => {
           const msgs = [...(s.chats[id] ?? [])];
           let last = msgs[msgs.length - 1];
           const finalText = result?.text ? sanitizeAgentOutput(result.text) : undefined;
           if (last && last.role === "assistant" && last.streaming) {
-            last = { ...last, streaming: false };
+            last = { ...last, streaming: false, responseModel: result?.responseModel, responseProvider: result?.responseProvider, requestCounts: result?.requestCounts };
             if (finalText && finalText.length > last.text.length) last.text = finalText;
             if (!last.text) last.text = finalText ?? "(빈 응답)";
             msgs[msgs.length - 1] = last;
           } else if (finalText) {
-            msgs.push({ id: `a-${Date.now()}`, role: "assistant", text: finalText, ts: Date.now() });
+            msgs.push({ id: `a-${Date.now()}`, role: "assistant", text: finalText, responseModel: result?.responseModel, responseProvider: result?.responseProvider, requestCounts: result?.requestCounts, ts: Date.now() });
           }
           return { chats: { ...s.chats, [id]: msgs } };
         });
@@ -1643,6 +1707,7 @@ export const useVE = create<VEState>()((set, get) => {
         setAgentStatus(id, "done");
         get().recordGrowth(id, "chat");
       } catch (e: any) {
+        if (!isCurrent()) return;
         set((s) => ({
           chats: {
             ...s.chats,
@@ -1654,14 +1719,17 @@ export const useVE = create<VEState>()((set, get) => {
         }));
         setAgentStatus(id, "error");
       } finally {
-        set((s) => ({ chatBusy: { ...s.chatBusy, [id]: false } }));
-        persistChat(id);
+        if (isCurrent()) {
+          set((s) => ({ chatBusy: { ...s.chatBusy, [id]: false } }));
+          persistChat(id);
+        }
       }
     },
 
     newChatSession: (id) => {
       set((s) => ({
         chatEpoch: { ...s.chatEpoch, [id]: (s.chatEpoch[id] ?? 1) + 1 },
+        chatBusy: { ...s.chatBusy, [id]: false },
         chats: { ...s.chats, [id]: [] },
         pendingVerify: { ...s.pendingVerify, [id]: undefined },
       }));
@@ -1856,6 +1924,28 @@ export const useVE = create<VEState>()((set, get) => {
       const feedStart = get().feed.length; // 회의록 — 이 회의의 피드 구간 시작점
       pushFeed({ from: "user", kind: "request", text: req });
 
+      let contextPolicy = DEFAULT_CONTEXT_POLICY;
+      try { contextPolicy = (await getContextSnapshot(project)).policy; }
+      catch {
+        pushFeed({ from: "system", kind: "status", text: "공유 기억 설정을 열지 못해 기본 예산을 적용했습니다. 승인 인계는 다시 연결한 뒤 사용할 수 있습니다." });
+      }
+      const contextBudget = contextPolicy.budgetTokens;
+      let meetingHandoffs: ContextBlock[] = [];
+      try {
+        const references = contextPolicy.meetingHandoffs ?? [];
+        if (references.length) {
+          meetingHandoffs = await fetchMeetingHandoffContext(project, references, signal);
+          buildBudgetedContext(meetingHandoffs.filter(block => block.required), contextBudget);
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        pushFeed({ from: "system", kind: "error", text: error instanceof Error ? error.message : "승인한 회의 인계를 확인해 주세요." });
+        if (!usingOverrideReq) set({ orchRequest: req });
+        endMeeting();
+        return;
+      }
+      if (signal.aborted) return;
+
       // 🛑 검증 전용 회의인가 — "새 수치를 만들지 말고 구멍만 찾아라" 류의 지시.
       // 실측 2026-07-26 (D-2): 그렇게 시켜도 대부분이 다시 문서를 썼다. 모드로 인식해
       // 산출물 형식을 발견 목록으로 바꾸고 GDD 반영도 막는다(발견 목록이 섹션을 덮어쓰면 정본이 깨진다).
@@ -1933,22 +2023,9 @@ export const useVE = create<VEState>()((set, get) => {
 
       // 전체 조감도(비-LLM 요약) + 결정사항 원장 — 에이전트가 조각이 아닌 전체 그림을 보고 쓴다
       const panorama = buildGddPanorama(baseMd);
-      // 🧠 프로젝트별 공유 기억 예산. 체크포인트 조회는 로컬 파일 기반이며 LLM 호출이 없다.
-      let contextBudget = DEFAULT_CONTEXT_POLICY.budgetTokens;
+      let librarian: ContextBlock[] = [];
       try {
-        const checkpoint = await getContextSnapshot(project);
-        contextBudget = checkpoint.policy.budgetTokens;
-      } catch {
-        /* 정책을 못 읽으면 안전한 기본 예산 사용 */
-      }
-      // 📚 옵시디언 사서 — 오너 볼트에서 지시와 관련된 노트를 찾아 회의에 주입 (볼트 없거나 무관하면 빈 문자열)
-      let librarian = "";
-      try {
-        librarian = await librarianBlock(req);
-        if (librarian) {
-          const n = (librarian.match(/^--- 노트: /gm) ?? []).length;
-          pushFeed({ from: "system", kind: "status", text: `📚 옵시디언 사서: 볼트에서 관련 노트 ${n}건을 찾아 회의에 배포했습니다.` });
-        }
+        librarian = await librarianContextBlocks(req, project);
       } catch {
         /* 사서 실패는 회의를 막지 않는다 */
       }
@@ -2081,13 +2158,13 @@ export const useVE = create<VEState>()((set, get) => {
             .filter(Boolean)
             .join("\n")
         : "";
-      // canonBlock은 여기 합치지 않는다 — specialistPrompt가 decisions를 1800자로 자르므로
-      // 9KB 정본이 통째로 날아간다. 별도 인자로 넘겨 온전히 주입한다.
+      // 회의 기억과 실파일에서 읽은 정본은 각각 독립 예산을 사용한다.
       const packedContext = buildBudgetedContext(
         [
           { id: "decisions", label: "확정 결정·기각 원장", text: decisionsBlock(get().decisions), priority: 100, maxTokens: 700 },
           { id: "recall", label: "관련 과거 기록", text: recall, priority: 95, maxTokens: 450 },
-          { id: "obsidian", label: "옵시디안 관련 노트", text: librarian, priority: 90, maxTokens: 650 },
+          ...meetingHandoffs,
+          ...librarian,
           { id: "research", label: "이번 회의 조사 근거", text: naverBlock, priority: 85, maxTokens: 550 },
           { id: "design", label: "디자인 인텔리전스", text: designIntel, priority: 75, maxTokens: 400 },
           { id: "style", label: "톤앤매너", text: style, priority: 70, maxTokens: 350 },
@@ -2648,9 +2725,9 @@ export const useVE = create<VEState>()((set, get) => {
           ),
         ].join("\n");
         try {
-          await saveReport(project, "pm", `회의록 — ${req.slice(0, 30)}${req.length > 30 ? "…" : ""}`, minutes);
+          const reportTs = await saveReport(project, "pm", `회의록 — ${req.slice(0, 30)}${req.length > 30 ? "…" : ""}`, minutes);
           await get().loadReports();
-          pushFeed({ from: "system", kind: "status", text: "📋 회의록이 보고서함에 저장되었습니다 (근거·검토 흐름 포함)." });
+          if (get().activeProject === project) pushFeed({ from: "system", kind: "status", reportTs, text: "📋 회의록이 보고서함에 저장되었습니다 (근거·검토 흐름 포함)." });
         } catch {
           /* 회의록 저장 실패는 치명적이지 않음 */
         }
@@ -2846,7 +2923,15 @@ export const useVE = create<VEState>()((set, get) => {
         addUsage(r.usage, markdown);
         if (!markdown || markdown.length < 50) throw new Error("보고서 내용이 비어 있습니다");
         const ts = await saveReport(project, agentId, title, markdown);
+        void notify("보고서 작성 완료", title, { tag: `report-${project}-${ts}`, onClick: async () => {
+          if (!get().projects.some(item => item.id === project)) return;
+          await get().setActiveProject(project);
+          if (get().activeProject !== project) return;
+          await get().openReport(ts, true);
+        } });
+        if (get().activeProject !== project) return;
         await get().loadReports();
+        if (get().activeProject !== project) return;
         setAgentStatus(agentId, "done");
         get().recordGrowth(agentId, "report");
         // 채팅에 완료 안내 + 요약본 남기기 (해당 에이전트 대화방) — 오너가 채팅만 봐도 내용 파악
@@ -2875,7 +2960,7 @@ export const useVE = create<VEState>()((set, get) => {
         }));
         persistChat(agentId);
         // 미리보기 바로 열기
-        set({ reportPreview: { ts, agent: agentId, title, markdown } });
+        set({ reportPreview: { ts, agent: agentId, title, markdown }, docViewer: "reports" });
       } catch (e: any) {
         setAgentStatus(agentId, "error");
         set((s) => ({
@@ -2899,16 +2984,25 @@ export const useVE = create<VEState>()((set, get) => {
     },
 
     loadReports: async () => {
+      const request = ++reportListRequest;
       const project = get().activeProject;
       if (!project) return;
-      const reports = await listReports(project);
-      if (get().activeProject === project) set({ reports, readReports: loadReadSet(project) });
+      set({ reportListStatus: "loading" });
+      try {
+        const reports = await listReports(project);
+        if (request === reportListRequest && get().activeProject === project)
+          set({ reports, reportListStatus: "ready", readReports: loadReadSet(project) });
+      } catch {
+        if (request === reportListRequest && get().activeProject === project) set({ reportListStatus: "error" });
+      }
     },
 
-    openReport: async (ts) => {
+    openReport: async (ts, showViewer = false) => {
+      const request = ++reportRequest;
       const project = get().activeProject;
       if (!project) return;
       const doc = await fetchReport(project, ts);
+      if (request !== reportRequest || get().activeProject !== project) return;
       // 읽음 처리 — 사이드바 미확인 배지 해제
       const read = Array.from(new Set([...get().readReports, ts]));
       try {
@@ -2916,10 +3010,11 @@ export const useVE = create<VEState>()((set, get) => {
       } catch {
         /* noop */
       }
-      set({ reportPreview: doc, gddPreview: null, gddEditing: false, readReports: read });
+      set({ reportPreview: doc, gddPreview: null, gddEditing: false, readReports: read, ...(showViewer && { docViewer: "reports" as const }) });
+      if (showViewer) void get().loadReports();
     },
 
-    closeReportPreview: () => set({ reportPreview: null }),
+    closeReportPreview: () => { reportRequest++; set({ reportPreview: null }); },
 
     removeReport: async (ts) => {
       const project = get().activeProject;
@@ -2934,13 +3029,17 @@ export const useVE = create<VEState>()((set, get) => {
     requestReportVerify: async (ts) => {
       const project = get().activeProject;
       if (!project || get().reportVerify?.status === "running") return;
+      const request = ++reportVerifyRequest;
+      const current = () => request === reportVerifyRequest && get().activeProject === project;
       const doc = await fetchReport(project, ts);
+      if (!current()) return;
       const agent = AGENT_MAP[doc.agent];
       if (!agent) return;
-      set({ reportVerify: { ts, agentId: doc.agent, title: doc.title, status: "running" } });
+      set({ reportVerify: { project, ts, agentId: doc.agent, title: doc.title, status: "running" } });
       setAgentStatus("pm", "running");
       try {
         const cur = await fetchGdd(project);
+        if (!current()) return;
         const r = await gateway.runAgent(
           "pm",
           reportVerifyPrompt(
@@ -2954,11 +3053,13 @@ export const useVE = create<VEState>()((set, get) => {
         );
         const full = sanitizeAgentOutput(r.text);
         addUsage(r.usage, full);
+        if (!current()) return;
         const m = /###\s*반영안\s*\n?/.exec(full);
         const verdict = m ? full.slice(0, m.index).trim() : full;
         const finalText = m ? full.slice(m.index + m[0].length).trim() : "";
         set({
           reportVerify: {
+            project,
             ts,
             agentId: doc.agent,
             title: doc.title,
@@ -2970,8 +3071,10 @@ export const useVE = create<VEState>()((set, get) => {
         });
         setAgentStatus("pm", "done");
       } catch (e: any) {
+        if (!current()) return;
         set({
           reportVerify: {
+            project,
             ts,
             agentId: doc.agent,
             title: doc.title,
@@ -2985,13 +3088,13 @@ export const useVE = create<VEState>()((set, get) => {
 
     approveReportVerify: async () => {
       const rv = get().reportVerify;
-      if (!rv || rv.status !== "ready" || !rv.finalText) return;
+      if (!rv || rv.project !== get().activeProject || rv.status !== "ready" || !rv.finalText) return;
       // reflectToGdd → 저장 시 서버가 직전 버전을 자동 백업한다
       await get().reflectToGdd(rv.agentId, rv.finalText);
-      set({ reportVerify: null });
+      if (get().reportVerify === rv) set({ reportVerify: null });
     },
 
-    dismissReportVerify: () => set({ reportVerify: null }),
+    dismissReportVerify: () => { reportVerifyRequest++; set({ reportVerify: null }); },
 
     /* ── 아트 인턴 (로컬 Stable Diffusion) ──────────── */
 
@@ -3086,10 +3189,13 @@ export const useVE = create<VEState>()((set, get) => {
           const body = getSectionBody(cur.markdown, "## 8.");
           // 기존 아트 섹션 내용은 유지하고 이미지를 뒤에 덧붙인다 (저장 시 자동 백업)
           const md = replaceSection(cur.markdown, "## 8.", "아트", body ? `${body}\n\n${imgMd}` : imgMd);
-          const mtime = await saveGdd(project, md);
-          set({ gdd: md, gddMtime: mtime });
+          const result = await saveGdd(project, md, { base: cur.markdown });
+          if (get().activeProject === project) set({ gdd: result.markdown, gddMtime: result.mtime, gddRevision: result.revision });
         } catch (e) {
           console.warn("[art] GDD 삽입 실패:", e);
+          if (e instanceof GddEditConflictError && get().activeProject === project) {
+            void uiAlert("아트 반영 보류", "다른 편집이 같은 절을 바꿨습니다. 기획서를 확인하고 이미지를 다시 반영하세요.");
+          }
         }
       });
       await gddQueue;
@@ -3213,12 +3319,13 @@ export const useVE = create<VEState>()((set, get) => {
     openProfile: (id) => set({ profileAgent: AGENT_MAP[id] ? id : null }),
     closeProfile: () => set({ profileAgent: null }),
 
-    openDocViewer: (t) => {
-      set({ docViewer: t });
+    openDocViewer: (t, restoredArtProject) => {
+      if (t !== "reports") reportRequest++;
+      set({ docViewer: t, restoredArtProject: t === "art" ? restoredArtProject ?? null : null });
       if (t === "reports" || t === "art") void get().loadReports();
       if (t === "art") void get().loadArt();
     },
-    closeDocViewer: () => set({ docViewer: null }),
+    closeDocViewer: () => { reportRequest++; set({ docViewer: null }); },
     setArtStudioOpen: (b) => {
       set({ artStudioOpen: b });
       if (b) void get().checkArtStatus();
@@ -3488,7 +3595,7 @@ export const useVE = create<VEState>()((set, get) => {
           .map((m) => `[${m.from}${m.to ? "→" + m.to : ""}·${m.kind}] ${m.text.replace(/\s+/g, " ").slice(0, 220)}`)
           .join("\n")
           .slice(-11000);
-        const r = await gateway.runAgent("pm", janitorFeedPrompt(src), `janitor-${project}-${Date.now().toString(36)}`);
+        const r = await gateway.runAgent("pm", janitorFeedPrompt(src), `janitor-${project}-${Date.now().toString(36)}`, undefined, undefined, "summarize");
         const digest = sanitizeAgentOutput(r.text).slice(0, 2200);
         addUsage(r.usage, digest);
         finish(`🧹 관리인 정리 — 이전 대화 ${old.length}건을 요약해 접었습니다.\n\n${digest}`);
@@ -3513,7 +3620,7 @@ export const useVE = create<VEState>()((set, get) => {
           .map((m) => `[${m.role === "user" ? "오너" : "에이전트"}] ${m.text.replace(/\s+/g, " ").slice(0, 240)}`)
           .join("\n")
           .slice(-9000);
-        const r = await gateway.runAgent("pm", janitorChatPrompt(AGENT_MAP[agentId]?.name ?? agentId, src), `janitor-chat-${Date.now().toString(36)}`);
+        const r = await gateway.runAgent("pm", janitorChatPrompt(AGENT_MAP[agentId]?.name ?? agentId, src), `janitor-chat-${Date.now().toString(36)}`, undefined, undefined, "summarize");
         const digest = sanitizeAgentOutput(r.text).slice(0, 1800);
         addUsage(r.usage, digest);
         const note: ChatMessage = {
@@ -3748,19 +3855,19 @@ export const useVE = create<VEState>()((set, get) => {
     setMeetingDiffOpen: (b) => set({ meetingDiffOpen: b }),
 
     revertMeeting: async () => {
-      const project = get().activeProject;
-      const base = get().orchBaseline;
-      if (!project || base === null) return;
+      const { activeProject: project, orchBaseline: base, gddRevision } = get();
+      if (!project || base === null || !gddRevision) return;
       gddQueue = gddQueue.then(async () => {
-        const mtime = await saveGdd(project, base);
-        set({ gdd: base, gddMtime: mtime, meetingDiffOpen: false, orchBaseline: null });
+        try {
+          const result = await saveGdd(project, base, { expectedRevision: gddRevision });
+          if (get().activeProject !== project) return;
+          set({ gdd: result.markdown, gddMtime: result.mtime, gddRevision: result.revision, meetingDiffOpen: false, orchBaseline: null });
+          pushFeed({ from: "system", kind: "status", text: "⏪ 이번 회의의 GDD 변경을 되돌렸습니다. 직전본은 히스토리에 있습니다." });
+        } catch (error) {
+          if (get().activeProject === project) await uiAlert("GDD 되돌리기 실패", error instanceof Error ? error.message : "기획서를 다시 확인하세요.");
+        }
       });
       await gddQueue;
-      pushFeed({
-        from: "system",
-        kind: "status",
-        text: "⏪ 이번 회의의 GDD 변경을 모두 되돌렸습니다 (되돌리기 직전본도 🕘 히스토리에 남아 있습니다).",
-      });
     },
 
     /* ── 협업 세션 (에이전트 간 직접 대화) ──────────── */
@@ -3828,6 +3935,7 @@ export const useVE = create<VEState>()((set, get) => {
         pushFeed({ from: "system", kind: "error", text: "⚠️ 선택된 프로젝트가 없어 팀 리뷰를 시작할 수 없습니다." });
         return;
       }
+      set({ planReviewBusy: true, planReviewPhase: "🎯 PM이 기존 기획을 읽고 팀에 브리핑을 정리하는 중…" });
       let baseMd = st.gdd;
       try {
         baseMd = (await fetchGdd(project)).markdown;
@@ -3835,7 +3943,6 @@ export const useVE = create<VEState>()((set, get) => {
         /* 화면 상태 사용 */
       }
       const overview = getSectionBody(baseMd, "## 1.");
-      set({ planReviewBusy: true, planReviewPhase: "🎯 PM이 기존 기획을 읽고 팀에 브리핑을 정리하는 중…" });
       pushFeed({ from: "user", kind: "request", text: "📥 기존 기획 팀 리뷰 시작" });
       try {
         setAgentStatus("pm", "running");
@@ -3881,14 +3988,15 @@ export const useVE = create<VEState>()((set, get) => {
         const today = new Date().toLocaleDateString("ko-KR", { year: "numeric", month: "2-digit", day: "2-digit" });
         const title = `팀 리뷰 — 기존 기획 검토 (${today})`;
         const body = `# ${title}\n\n${sections.join("\n\n")}`;
-        await saveReport(project, "pm", title, body);
+        const reportTs = await saveReport(project, "pm", title, body);
         await get().loadReports();
-        pushFeed({ from: "system", kind: "status", text: "📋 팀 리뷰 결과가 보고서함에 저장되었습니다." });
+        if (get().activeProject === project) pushFeed({ from: "system", kind: "status", reportTs, text: "📋 팀 리뷰 결과가 보고서함에 저장되었습니다." });
         void notify("📥 기존 기획 리뷰 완료", `${members.length}명이 보완점·평가를 제출했습니다`);
       } catch (e: any) {
         pushFeed({ from: "system", kind: "error", text: `⚠️ 팀 리뷰 실패: ${String(e?.message ?? e).slice(0, 120)}` });
+      } finally {
+        set({ planReviewBusy: false, planReviewPhase: "", meetingMembers: [] });
       }
-      set({ planReviewBusy: false, planReviewPhase: "", meetingMembers: [] });
     },
 
     /* ── v1.7: QA 게이트 · 결정 원장 · 개발 착수 킷 ── */
@@ -4546,64 +4654,128 @@ export const useVE = create<VEState>()((set, get) => {
             return;
           }
           const md = replaceSection(cur.markdown, agent.section, agent.sectionTitle, text);
-          const mtime = await saveGdd(project, md);
-          set({ gdd: md, gddMtime: mtime });
+          const result = await saveGdd(project, md, { base: cur.markdown });
+          if (get().activeProject === project) set({ gdd: result.markdown, gddMtime: result.mtime, gddRevision: result.revision });
         } catch (e) {
           console.warn("[gdd] 반영 실패:", e);
+          if (e instanceof GddEditConflictError && get().activeProject === project) {
+            pushFeed({ from: "system", kind: "status", text: `${agent.name}의 GDD 자동 반영과 팀 편집이 겹쳤습니다. 피드의 산출물을 확인해 반영하세요.` });
+          }
         }
       });
       await gddQueue;
     },
 
     loadGdd: async () => {
-      const project = get().activeProject;
+      const { activeProject: project, gddRevision } = get();
       if (!project) return;
       try {
-        const { markdown, mtime } = await fetchGdd(project);
-        if (mtime !== get().gddMtime) set({ gdd: markdown, gddMtime: mtime });
+        const { markdown, mtime, revision } = await fetchGdd(project);
+        const current = get();
+        if (current.activeProject === project && current.gddRevision === gddRevision && (revision !== gddRevision || mtime !== current.gddMtime)) {
+          set({ gdd: markdown, gddMtime: mtime, gddRevision: revision });
+        }
       } catch {
         /* noop */
       }
     },
 
-    setGddEditing: (b) => set((s) => ({ gddEditing: b, gddDraft: b ? s.gdd : s.gddDraft })),
-    setGddDraft: (t) => set({ gddDraft: t }),
-    saveGddDraft: async () => {
-      const project = get().activeProject;
-      if (!project) return;
-      set({ gddSaving: true });
+    setGddEditing: (editing) => {
+      gddPreviewRequest++;
+      const state = get();
+      if (state.gddSaving || !state.gddRevision) return;
+      if (!editing) { set({ gddEditing: false, gddEditConflict: null, gddError: "" }); return; }
+      const draft = readGddDraft(state.activeProject);
+      const hasOpenDraft = state.gddDraft !== state.gddEditBase;
+      set({ gddEditing: true, gddEditBase: draft?.base ?? (hasOpenDraft ? state.gddEditBase : state.gdd),
+        gddDraft: draft?.markdown ?? (hasOpenDraft ? state.gddDraft : state.gdd), gddEditConflict: null, gddError: "",
+        gddNotice: draft ? "이 탭의 저장 전 초안을 열었습니다." : "" });
+    },
+    setGddDraft: (markdown) => {
+      const { activeProject, gddEditBase } = get();
+      const local = persistGddDraft(activeProject, gddEditBase, markdown);
+      set({ gddDraft: markdown, gddEditConflict: null, gddError: "",
+        gddNotice: local ? "" : "탭 저장소를 사용할 수 없습니다. 이 편집기를 닫기 전에 저장하세요." });
+    },
+    discardGddDraft: () => {
+      const { activeProject, gdd, gddSaving } = get();
+      if (gddSaving) return;
+      persistGddDraft(activeProject, gdd, gdd);
+      set({ gddEditing: false, gddEditBase: gdd, gddDraft: gdd, gddEditConflict: null, gddNotice: "", gddError: "" });
+    },
+    saveGddDraft: async (resolution) => {
+      const { activeProject: project, gddDraft, gddEditBase, gddSaving, gddEditing } = get();
+      if (!project || !gddEditing || gddSaving) return;
+      const request = ++nextGddSave;
+      set({ gddSaving: true, gddError: "", gddNotice: "" });
+      const sameEdit = () => {
+        const current = get();
+        return request === nextGddSave && current.activeProject === project && current.gddSaving && current.gddEditBase === gddEditBase && current.gddDraft === gddDraft;
+      };
       try {
-        const mtime = await saveGdd(project, get().gddDraft);
-        set({ gdd: get().gddDraft, gddMtime: mtime, gddEditing: false });
+        const result = await saveGdd(project, gddDraft, { base: gddEditBase, resolution });
+        const local = readGddDraft(project);
+        if (local?.base === gddEditBase && local.markdown === gddDraft) persistGddDraft(project, gddDraft, gddDraft);
+        if (sameEdit()) set({ gdd: result.markdown, gddMtime: result.mtime, gddRevision: result.revision,
+          gddEditing: false, gddEditConflict: null, gddEditBase: result.markdown, gddDraft: result.markdown,
+          gddNotice: result.merged ? "동료 변경과 대조한 기획서를 저장했습니다." : "기획서를 저장했습니다." });
+      } catch (error) {
+        if (!sameEdit()) return;
+        const conflict = error instanceof GddEditConflictError ? { revision: error.revision, items: error.conflicts } : null;
+        set({ gddEditConflict: conflict, gddError: error instanceof Error ? error.message : "기획서 저장에 실패했습니다." });
       } finally {
-        set({ gddSaving: false });
+        if (request === nextGddSave && get().activeProject === project) set({ gddSaving: false });
       }
     },
 
     loadGddVersions: async () => {
       const project = get().activeProject;
       if (!project) return;
-      const versions = await listGddVersions(project);
-      set({ gddVersions: versions });
+      const request = ++gddHistoryRequest;
+      try {
+        const versions = await listGddVersions(project);
+        if (request === gddHistoryRequest && get().activeProject === project) set({ gddVersions: versions });
+      } catch {
+        if (request === gddHistoryRequest && get().activeProject === project) set({ gddError: "기획서 버전 목록을 읽지 못했습니다." });
+      }
     },
 
     previewGddVersion: async (ts) => {
       const project = get().activeProject;
       if (!project) return;
-      const markdown = await fetchGddVersion(project, ts);
-      set({ gddPreview: { ts, markdown }, gddEditing: false });
+      const request = ++gddPreviewRequest;
+      try {
+        const markdown = await fetchGddVersion(project, ts);
+        if (request === gddPreviewRequest && get().activeProject === project) set({ gddPreview: { ts, markdown }, gddEditing: false, gddError: "" });
+      } catch {
+        if (request === gddPreviewRequest && get().activeProject === project) set({ gddError: "선택한 기획서 버전을 읽지 못했습니다.", gddPreview: null });
+      }
     },
 
-    closeGddPreview: () => set({ gddPreview: null }),
+    closeGddPreview: () => { gddPreviewRequest++; set({ gddPreview: null }); },
 
-    restoreGdd: async (ts) => {
-      const project = get().activeProject;
-      if (!project) return;
-      const { markdown, mtime } = await restoreGddVersion(project, ts);
-      set({ gdd: markdown, gddMtime: mtime, gddPreview: null });
-      await get().loadGddVersions();
+    restoreGdd: async (ts, gddRevision) => {
+      gddPreviewRequest++;
+      const { activeProject: project } = get();
+      if (!project || !gddRevision) return;
+      try {
+        const { markdown, mtime, revision } = await restoreGddVersion(project, ts, gddRevision);
+        if (get().activeProject !== project) return;
+        set({ gdd: markdown, gddMtime: mtime, gddRevision: revision, gddPreview: null, gddNotice: "기획서 버전을 복원했습니다." });
+        await get().loadGddVersions();
+      } catch (error) {
+        if (get().activeProject === project) await uiAlert("버전 복원 실패", error instanceof Error ? error.message : "기획서를 다시 확인하세요.");
+      }
     },
   };
+});
+
+useVE.subscribe((state, previous) => {
+  if (state.activeProject === previous.activeProject) return;
+  reportRequest++;
+  reportListRequest++;
+  reportVerifyRequest++;
+  useVE.setState({ reports: [], reportListStatus: "idle", readReports: [], reportPreview: null, reportVerify: null });
 });
 
 // 개발 모드 전용 — 콘솔/자동화에서 상태를 직접 조작·검증하기 위한 훅 (프로덕션 빌드 제외)

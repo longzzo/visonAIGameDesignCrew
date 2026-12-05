@@ -32,7 +32,7 @@ async function ensurePermission(): Promise<boolean> {
 
 let lastFired = 0;
 /** 완료 알림 — 창이 이미 포커스면 굳이 띄우지 않는다 (스팸 방지) */
-export async function notify(title: string, body: string): Promise<void> {
+export async function notify(title: string, body: string, options: { tag?: string; onClick?: () => void | Promise<void> } = {}): Promise<void> {
   if (!notifyEnabled() || typeof Notification === "undefined") return;
   if (typeof document !== "undefined" && document.hasFocus()) return;
   const now = Date.now();
@@ -40,10 +40,11 @@ export async function notify(title: string, body: string): Promise<void> {
   lastFired = now;
   if (!(await ensurePermission())) return;
   try {
-    const n = new Notification(title, { body: body.slice(0, 160), tag: "vision-engine" });
+    const n = new Notification(title, { body: body.slice(0, 160), tag: options.tag || "vision-engine" });
     n.onclick = () => {
       window.focus();
       n.close();
+      if (options.onClick) void Promise.resolve().then(options.onClick).catch(() => {});
     };
   } catch {
     /* noop */

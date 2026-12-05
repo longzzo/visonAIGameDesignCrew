@@ -1,11 +1,22 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AGENTS } from "../lib/agents";
 import { uiAlert, uiConfirm } from "../lib/dialog";
-import { getModelsInfo, setAgentModels, switchModel, type ModelsInfo } from "../lib/models";
+import {
+  getModelsInfo,
+  simpleRouteHint,
+  saveSubscriptionSettings,
+  setAgentModels,
+  switchModel,
+  type ModelsInfo,
+  type SubscriptionSettings,
+} from "../lib/models";
 import { KnowledgeStudio } from "./KnowledgeStudio";
-import { McpPanel } from "./McpPanel";
+import { SubscriptionAllocation } from "./SubscriptionAllocation";
 import { notifyEnabled, setNotifyEnabled } from "../lib/notify";
 import { useVE } from "../store";
+
+import { LazyDevTaskPanel } from "./LazyDevTaskPanel";
 
 const STATUS_LABEL: Record<string, string> = {
   idle: "대기",
@@ -36,10 +47,12 @@ export function Sidebar() {
     obsidianNotes,
     approvals,
     setApprovalsOpen,
+    activeProject,
   } = useVE();
   const obsidianNew = obsidianNotes.filter((n) => n.state !== "learned").length;
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
+  const [allocationOpen, setAllocationOpen] = useState(false);
+  const [supervisorOpen, setSupervisorOpen] = useState(false);
   const [notifyOn, setNotifyOn] = useState(notifyEnabled());
 
   // 에이전트별 읽지 않은 보고서 수 — 확인 여부 배지
@@ -61,7 +74,38 @@ export function Sidebar() {
   const healthOk = Object.values(agentHealth).filter((h) => h.ok).length;
 
   const [models, setModels] = useState<ModelsInfo | null>(null);
+  const fallbackSettings = useRef<HTMLDetailsElement>(null);
+  const fallbackTrigger = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const panel = fallbackSettings.current;
+      if (!panel) {
+        void uiAlert("연결 설정", "AI 모델 목록에서 구독 연결 상태를 확인한 뒤 다시 열어 주세요.");
+        return;
+      }
+      const trigger = (event as CustomEvent).detail;
+      fallbackTrigger.current = trigger instanceof HTMLButtonElement ? trigger : null;
+      useVE.getState().setMobilePanel("agents");
+      panel.open = true;
+      requestAnimationFrame(() => {
+        panel.querySelector("summary")?.focus();
+        panel.scrollIntoView({ block: "center" });
+      });
+    };
+    window.addEventListener("ve:open-fallback-settings", open);
+    return () => window.removeEventListener("ve:open-fallback-settings", open);
+  }, []);
   const [switching, setSwitching] = useState(false);
+  const [subscriptionDraft, setSubscriptionDraft] = useState<SubscriptionSettings>({
+    claudeModel: "",
+    codexModel: "",
+    routingMode: "role-aware",
+    simpleSubscriptionDefault: false,
+    simpleLocalEnabled: true,
+    localFallbackEnabled: false,
+    apiFallbackEnabled: false,
+    apiFallbackModel: "",
+  });
   /** 역할별 모델 초안 — "적용"을 눌러야 실제 반영(게이트웨이 재시작 1회) */
   const [agentDraft, setAgentDraft] = useState<Record<string, string>>({});
   const refreshModels = () => {
@@ -69,6 +113,18 @@ export function Sidebar() {
       .then((info) => {
         setModels(info);
         setAgentDraft(info.agents);
+        if (info.subscription) {
+          setSubscriptionDraft({
+            claudeModel: info.subscription.claudeModel,
+            codexModel: info.subscription.codexModel,
+            routingMode: info.subscription.routingMode,
+            simpleSubscriptionDefault: info.subscription.simpleSubscriptionDefault === true,
+            simpleLocalEnabled: info.subscription.simpleLocalEnabled !== false,
+            localFallbackEnabled: info.subscription.localFallbackEnabled,
+            apiFallbackEnabled: info.subscription.apiFallbackEnabled,
+            apiFallbackModel: info.subscription.apiFallbackModel,
+          });
+        }
       })
       .catch(() => setModels(null));
   };
@@ -103,9 +159,9 @@ export function Sidebar() {
     if (!models || id === models.current || switching) return;
     const opt = models.options.find((o) => o.id === id);
     const subscription = id === "subscription/auto";
-    const ok = await uiConfirm(subscription ? "구독 우선 자동 실행으로 전환할까요?" : `모든 에이전트를 "${opt?.label ?? id}"(으)로 전환할까요?`, {
+    const ok = await uiConfirm(subscription ? "역할별 자동 배정으로 전환할까요?" : `모든 에이전트를 "${opt?.label ?? id}"(으)로 전환할까요?`, {
       message: subscription
-        ? "Claude 구독을 먼저 쓰고, 사용할 수 없으면 Codex 구독과 로컬 Qwen 순서로 자동 전환합니다."
+        ? "요약·분류는 역할에 설정한 간단한 작업 경로로 실행합니다. 기획·개발은 역할별 구독 배정을 사용합니다."
         : "OpenClaw 고급 모드로 전환하고 게이트웨이를 재시작합니다(약 10초).",
       confirmLabel: "전환",
     });
@@ -119,11 +175,43 @@ export function Sidebar() {
         setAgentDraft(agents);
         await reconnect();
         void uiAlert("모델 전환 완료", subscription
-          ? "구독 우선 자동 경로가 활성화됐습니다. 별도 API 키는 쓰지 않습니다."
+          ? "역할별 자동 배정을 활성화했습니다. ‘모델 자동 배치 · 실제 실행’에서 역할별 모델과 호출 기록을 확인할 수 있습니다."
           : "OpenClaw 게이트웨이 재시작 중입니다. 잠시 뒤 🩺 전원 점검으로 확인해 보세요.");
       })
       .catch((e) => void uiAlert("전환 실패", e.message))
       .finally(() => setSwitching(false));
+  };
+
+  const subscriptionDirty = Boolean(models?.subscription) && (
+    subscriptionDraft.claudeModel !== models?.subscription?.claudeModel
+    || subscriptionDraft.codexModel !== models?.subscription?.codexModel
+    || subscriptionDraft.routingMode !== models?.subscription?.routingMode
+    || subscriptionDraft.simpleSubscriptionDefault !== (models?.subscription?.simpleSubscriptionDefault === true)
+    || subscriptionDraft.simpleLocalEnabled !== (models?.subscription?.simpleLocalEnabled !== false)
+    || subscriptionDraft.localFallbackEnabled !== models?.subscription?.localFallbackEnabled
+    || subscriptionDraft.apiFallbackEnabled !== models?.subscription?.apiFallbackEnabled
+    || subscriptionDraft.apiFallbackModel !== models?.subscription?.apiFallbackModel
+  );
+
+  const onSaveSubscriptionSettings = async () => {
+    if (!models?.subscription || !subscriptionDirty || switching) return;
+    setSwitching(true);
+    try {
+      const saved = await saveSubscriptionSettings(subscriptionDraft);
+      setSubscriptionDraft(saved);
+      setModels({ ...models, subscription: { ...models.subscription, ...saved } });
+      await uiAlert("모델 설정 저장 완료", "다음 요청부터 저장한 설정을 사용합니다. 중단된 채팅은 대화에서 ‘같은 요청 다시 보내기’를 누르세요.");
+      const trigger = fallbackTrigger.current;
+      fallbackTrigger.current = null;
+      if (trigger?.isConnected) {
+        useVE.getState().setMobilePanel("work");
+        requestAnimationFrame(() => trigger.focus());
+      }
+    } catch (error: any) {
+      await uiAlert("설정 저장 실패", String(error?.message || error));
+    } finally {
+      setSwitching(false);
+    }
   };
 
   return (
@@ -211,10 +299,101 @@ export function Sidebar() {
                 ))}
               </select>
               {models.runtime === "subscription" && (
-                <div className="subscription-route" title="구독 한도·로그인 문제 시 다음 경로로 자동 전환합니다.">
-                  <div><span className={models.subscription?.claude ? "ok" : "off"}>1 Claude</span><i>→</i><span className={models.subscription?.codex ? "ok" : "off"}>2 Codex</span><i>→</i><span className="ok">3 로컬 Qwen</span></div>
-                  <small>API 키 없이 기존 구독 사용량 우선</small>
-                </div>
+                <>
+                  <div className="subscription-route">
+                    {models.subscription && <p>요약·분류 기본 경로 · {simpleRouteHint(models.subscription, models.providers.nvidia)}</p>}
+                    <div>
+                      <small>구독 연결</small>
+                      <span className={models.subscription?.claude ? "ok" : "off"} title={models.subscription?.claudeDetail}>Claude {models.subscription?.claude ? "연결" : "미확인"}</span>
+                      <span className={models.subscription?.codex ? "ok" : "off"} title={models.subscription?.codexDetail}>Codex {models.subscription?.codex ? "연결" : "미확인"}</span>
+                    </div>
+                    <small>역할별 지정이 우선합니다. 실제 호출은 실행 기록에서 확인하세요.</small>
+                  </div>
+                  <button className="btn small" onClick={() => setAllocationOpen(true)}>모델 자동 배치 · 실제 실행</button>
+                  {models.subscription && <details className="agent-models" ref={fallbackSettings} onToggle={event => {
+                    if (!event.currentTarget.open) fallbackTrigger.current = null;
+                  }}>
+                    <summary title="구독 로그인은 유지한 채 실제 CLI·SDK 실행 모델과 폴백 순서를 지정합니다">
+                      ⚙️ 구독 모델·선택형 대체 연결
+                    </summary>
+                    <label className="agent-model-row">
+                      <span className="agent-model-name">배치 방식</span>
+                      <select
+                        className="model-select mini"
+                        value={subscriptionDraft.routingMode}
+                        disabled={switching}
+                        onChange={(event) => setSubscriptionDraft((draft) => ({
+                          ...draft,
+                          routingMode: event.target.value as SubscriptionSettings["routingMode"],
+                        }))}
+                      >
+                        <option value="role-aware">역할별 자동 배치</option>
+                        <option value="claude-first">모두 Claude 우선</option>
+                        <option value="codex-first">모두 Codex 우선</option>
+                      </select>
+                    </label>
+                    <label className="agent-model-row">
+                      <span className="agent-model-name">Claude 모델</span>
+                      <input
+                        className="model-select mini"
+                        value={subscriptionDraft.claudeModel}
+                        disabled={switching}
+                        placeholder="CLI 기본값"
+                        onChange={(event) => setSubscriptionDraft((draft) => ({ ...draft, claudeModel: event.target.value }))}
+                        title="비워 두면 Claude CLI의 현재 기본 모델을 사용합니다. 별칭 또는 전체 모델 ID를 입력할 수 있습니다."
+                      />
+                    </label>
+                    <label className="agent-model-row">
+                      <span className="agent-model-name">Codex 모델</span>
+                      <input
+                        className="model-select mini"
+                        value={subscriptionDraft.codexModel}
+                        disabled={switching}
+                        placeholder="CLI 기본값"
+                        onChange={(event) => setSubscriptionDraft((draft) => ({ ...draft, codexModel: event.target.value }))}
+                        title="비워 두면 Codex의 현재 기본 모델을 사용합니다. 계정에 허용된 모델 ID를 입력하세요."
+                      />
+                    </label>
+                    <label className="agent-model-row" title={models.subscription.localDetail}>
+                      <span className="agent-model-name">로컬 자동 전환</span>
+                      <input
+                        type="checkbox"
+                        checked={subscriptionDraft.localFallbackEnabled}
+                        disabled={switching}
+                        onChange={(event) => setSubscriptionDraft((draft) => ({ ...draft, localFallbackEnabled: event.target.checked }))}
+                      />
+                    </label>
+                    <small className="dim">Ollama·API 키는 필수가 아닙니다. 대체 수단이 없으면 구독 한도 회복 후 재실행하세요.</small>
+                    <label className="agent-model-row">
+                      <span className="agent-model-name">간단한 작업의 공통 경로</span>
+                      <select className="model-select mini" value={subscriptionDraft.simpleSubscriptionDefault ? "subscription" : "auto"} disabled={switching}
+                        onChange={event => setSubscriptionDraft(draft => ({ ...draft, simpleSubscriptionDefault: event.target.value === "subscription" }))}>
+                        <option value="auto">역할별 자동 · 로컬/NVIDIA 우선</option><option value="subscription">구독 사용 · Ollama와 API 키 없이 시작</option>
+                      </select>
+                    </label>
+                    <small className="dim">역할에 별도로 지정한 요약·분류 경로가 우선합니다.</small>
+                    <label className="agent-model-row">
+                      <span className="agent-model-name">간단한 작업은 로컬로 먼저 처리</span>
+                      <input type="checkbox" checked={subscriptionDraft.simpleLocalEnabled} disabled={switching}
+                        onChange={event => setSubscriptionDraft(draft => ({ ...draft, simpleLocalEnabled: event.target.checked }))} />
+                    </label>
+                    {subscriptionDraft.localFallbackEnabled && !models.subscription.localReady && <small className="dim">로컬 대체 준비 필요: {models.subscription.localDetail}</small>}
+                    <label className="agent-model-row">
+                      <span className="agent-model-name">대체 API 모델</span>
+                      <select className="model-select mini" value={subscriptionDraft.apiFallbackModel} disabled={switching}
+                        onChange={event => setSubscriptionDraft(draft => ({ ...draft, apiFallbackModel: event.target.value, apiFallbackEnabled: false }))}>
+                        <option value="">사용 안 함</option>
+                        {models.options.filter(option => /^(github|nvidia)\//.test(option.id)).map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+                      </select>
+                    </label>
+                    <label><input type="checkbox" checked={subscriptionDraft.apiFallbackEnabled} disabled={switching || !subscriptionDraft.apiFallbackModel}
+                      onChange={event => setSubscriptionDraft(draft => ({ ...draft, apiFallbackEnabled: event.target.checked }))} /> 구독·로컬 사용 불가 시 선택한 API로 자동 전환 허용</label>
+                    <small className="dim">외부 API는 별도 비용이 발생할 수 있고 요청·컨텍스트가 해당 제공자로 전송됩니다. 호출당 출력은 최대 2,048토큰이며 금액 한도는 아닙니다. 파일 구현은 하지 않습니다.</small>
+                    <button className="btn small" onClick={() => void onSaveSubscriptionSettings()} disabled={!subscriptionDirty || switching}>
+                      {switching ? "저장 중…" : subscriptionDirty ? "✅ 구독 설정 저장" : "저장됨"}
+                    </button>
+                  </details>}
+                </>
               )}
               {models.runtime !== "subscription" && <details className="agent-models">
                 <summary title="PM은 헤드급 모델, 팀원은 경량 모델처럼 역할마다 다른 모델을 배정할 수 있습니다">
@@ -251,6 +430,7 @@ export function Sidebar() {
             <span className="dim">{modelName}</span>
           )}
         </div>
+        <button className="btn small" onClick={() => setSupervisorOpen(true)}>완료 감독 · 목표 검증</button>
         <button className="btn small" onClick={() => void healthCheck()} disabled={healthRunning}>
           {healthRunning ? (
             <>
@@ -272,7 +452,7 @@ export function Sidebar() {
         </button>
         <button
           className="btn small"
-          onClick={() => setMcpOpen(true)}
+          onClick={() => window.dispatchEvent(new Event("ve:open-mcp"))}
           title="MCP(Model Context Protocol) 도구 서버 — 파일시스템·git 등을 연결해 개발팀 에이전트가 실제 작업에 관여하게 합니다"
         >
           🔌 MCP 도구 서버
@@ -298,8 +478,10 @@ export function Sidebar() {
           OpenClaw 기본 WebChat 열기 ↗
         </a>
       </div>
-      {knowledgeOpen && <KnowledgeStudio onClose={() => setKnowledgeOpen(false)} />}
-      {mcpOpen && <McpPanel onClose={() => setMcpOpen(false)} />}
+      {knowledgeOpen && <KnowledgeStudio key={activeProject} onClose={() => setKnowledgeOpen(false)} />}
+      {supervisorOpen && createPortal(
+        <LazyDevTaskPanel agentId="td" initialGoal onClose={() => setSupervisorOpen(false)} />, document.body)}
+      {allocationOpen && <SubscriptionAllocation onClose={() => setAllocationOpen(false)} />}
     </aside>
   );
 }

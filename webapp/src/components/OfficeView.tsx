@@ -4,7 +4,7 @@ import { DecisionOverlay } from "./DecisionOverlay";
 import { uiConfirm, uiPrompt } from "../lib/dialog";
 import { AgentSprite } from "./AgentSprite";
 import { Office3D, ZONES, type CamApi } from "./Office3D";
-import { DevTaskPanel } from "./DevTaskPanel";
+import { LazyDevTaskPanel } from "./LazyDevTaskPanel";
 import { HireModal } from "./HireModal";
 import { PrototypeStudio } from "./PrototypeStudio";
 import { WorkstreamBoard } from "./WorkstreamBoard";
@@ -385,7 +385,7 @@ function CodeDevPair({ agentId, onTask, onMeeting }: { agentId: string; onTask: 
       <button
         className="pair-meeting-btn"
         onClick={() => onMeeting(agentId)}
-        title="개발 회의 — 구현 → 코드 리뷰어 검토 → 테스트 검증으로 인턴과 교차 확인"
+        title="개발 회의 — 자동 배정은 구현 목표를 열고, 직접 선택한 엔진은 구현·리뷰·테스트 검토 의견을 수집합니다."
       >
         🤝 검증
       </button>
@@ -553,6 +553,9 @@ export function OfficeView() {
    */
   const officeActions = () => (
     <div className="os-actions glass">
+      <button className="os-abtn" onClick={() => openDocViewer("reports")} title="보고서함">
+        📑 <span>보고서{reports.length > 0 ? ` ${reports.length}` : ""}</span>
+      </button>
       <span className="os-clock dim">
         {new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}
       </span>
@@ -565,9 +568,6 @@ export function OfficeView() {
       </button>
       <button className="os-abtn" onClick={() => openDocViewer("gdd")} title="마스터 GDD를 큰 화면으로">
         📄 <span className="os-abtn-label">GDD</span>
-      </button>
-      <button className="os-abtn" onClick={() => openDocViewer("reports")} title="보고서함">
-        📑 <span className="os-abtn-label">보고서{reports.length > 0 ? ` ${reports.length}` : ""}</span>
       </button>
       <button className="os-abtn" onClick={() => openDocViewer("art")} title="아트 보관함">
         🖼️ <span className="os-abtn-label">아트</span>
@@ -815,7 +815,7 @@ export function OfficeView() {
         {boardOpen && <WorkstreamBoard onClose={() => setBoardOpen(false)} />}
         {protoStudioOpen && <PrototypeStudio onClose={() => setProtoStudioOpen(false)} />}
         {devTaskAgent && (
-          <DevTaskPanel
+          <LazyDevTaskPanel
             agentId={devTaskAgent}
             initialTask={devTaskInit.task}
             autoMeeting={devTaskInit.meeting}
@@ -950,7 +950,7 @@ export function OfficeView() {
       {boardOpen && <WorkstreamBoard onClose={() => setBoardOpen(false)} />}
       {protoStudioOpen && <PrototypeStudio onClose={() => setProtoStudioOpen(false)} />}
       {devTaskAgent && (
-        <DevTaskPanel
+        <LazyDevTaskPanel
           agentId={devTaskAgent}
           initialTask={devTaskInit.task}
           autoMeeting={devTaskInit.meeting}

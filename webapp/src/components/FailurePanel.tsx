@@ -18,9 +18,9 @@ export function FailurePanel() {
     <div className="onb-backdrop" onClick={() => setFailuresOpen(false)}>
       <div className="onb-card approval-card" onClick={(e) => e.stopPropagation()}>
         <div className="approval-head">
-          <b>🗂️ 오류함 — 재시도 후에도 실패한 호출</b>
+          <b>🗂️ 오류함 — 중지·실패한 요청</b>
           <span className="dim">
-            게이트웨이 오류는 5초 → 2분 간격으로 자동 재시도하고, 그래도 실패한 것만 여기 남습니다 · 최근 80건
+            AI 대체 수단이 없으면 반복 호출하지 않고 요청을 보관합니다. 연결 복구 후 ‘보낸 지시’를 확인해 다시 실행하세요 · 최근 80건
           </span>
           <button className="btn tiny approval-close" onClick={() => setFailuresOpen(false)}>
             ✕ 닫기

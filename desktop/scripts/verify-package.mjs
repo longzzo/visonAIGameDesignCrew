@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { inspectOfficeModel } from "../../webapp/shared/office-model-evidence.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -9,7 +10,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, "..");
 const root = path.resolve(desktop, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf-8"));
-const output = path.join(desktop, "dist-installer");
+const outputArg = process.argv.find(value => value.startsWith("--output="));
+const output = outputArg ? path.resolve(outputArg.slice("--output=".length)) : path.join(desktop, "dist-installer");
 const unpacked = path.join(output, "win-unpacked");
 const appExe = path.join(unpacked, "Vision Engine.exe");
 const installer = path.join(output, `VisionEngine-Setup-${pkg.version}.exe`);
@@ -101,6 +103,11 @@ if (fs.existsSync(appAsar)) {
   if (!contents.some((entry) => entry.replaceAll("\\", "/").replace(/^\/+/, "") === "update-backup.cjs")) errors.push("app.asar에 업데이트 전 백업 모듈이 포함되지 않음");
   const mainSource = extractFile(appAsar, "main.cjs").toString("utf-8");
   const preloadSource = extractFile(appAsar, "preload.cjs").toString("utf-8");
+  for (const name of ["main.cjs", "preload.cjs", "settings.html"]) {
+    if (!extractFile(appAsar, name).equals(fs.readFileSync(path.join(desktop, name)))) {
+      errors.push(`app.asar가 현재 소스와 다름: ${name}`);
+    }
+  }
   const packagedUpdateBackup = extractFile(appAsar, "update-backup.cjs");
   const sourceUpdateBackup = fs.readFileSync(path.join(desktop, "update-backup.cjs"));
   if (crypto.createHash("sha256").update(packagedUpdateBackup).digest("hex") !== crypto.createHash("sha256").update(sourceUpdateBackup).digest("hex")) {
@@ -122,6 +129,19 @@ if (fs.existsSync(appAsar)) {
 }
 
 const resources = path.join(unpacked, "resources");
+// 빌드 성공 기록만으로 오래된 설치본을 현재 변경의 검증 결과로 오인하지 않는다.
+for (const directory of ["dist", "dist-server"]) {
+  const sourceRoot = path.join(root, "webapp", directory);
+  const sourceFiles = walkFiles(sourceRoot);
+  if (!sourceFiles.length) errors.push(`비교할 현재 빌드가 없음: webapp/${directory}`);
+  for (const source of sourceFiles) {
+    const relative = path.relative(sourceRoot, source);
+    const packaged = path.join(resources, "vision-engine", "webapp", directory, relative);
+    if (!fs.existsSync(packaged) || hash("sha256", source) !== hash("sha256", packaged)) {
+      errors.push(`패키지가 현재 빌드와 다름: webapp/${directory}/${relative}`);
+    }
+  }
+}
 for (const directory of ["legal", "vision-engine/agents", "vision-engine/config", "vision-engine/scripts", "vision-engine/templates", "vision-engine/webapp/assets", "vision-engine/webapp/dist", "vision-engine/webapp/dist-server", "vision-engine/webapp/public"]) {
   const base = path.join(resources, ...directory.split("/"));
   for (const file of walkFiles(base)) secretScan(file, path.relative(unpacked, file).replaceAll("\\", "/"));
@@ -130,6 +150,10 @@ if (secretFindings.length) errors.push(`설치본 비밀정보 유출 의심: ${
 
 const runtimeModules = path.join(resources, "vision-engine", "webapp", "node_modules");
 const runtimeEntry = path.join(resources, "vision-engine", "webapp", "dist-server", "runtime.mjs");
+const workerTool = path.join(path.dirname(runtimeEntry), "windows-build-worker.mjs");
+if (!fs.existsSync(workerTool) || spawnSync(process.execPath, ["--check", workerTool], { windowsHide: true }).status !== 0) {
+  errors.push("별도로 실행할 수 있는 Windows 작업 PC 도구가 설치본에 없음");
+}
 const requiredRuntimePackages = [
   "@marp-team/marp-cli", "@marp-team/marp-core", "@modelcontextprotocol/sdk", "@napi-rs/canvas",
   "@openai/codex-sdk", "connect", "pdfjs-dist", "sirv", "tesseract.js", "ws",
@@ -138,10 +162,40 @@ const browserOnlyPackages = ["@react-three/drei", "@react-three/fiber", "@react-
 for (const name of requiredRuntimePackages) {
   if (!fs.existsSync(path.join(runtimeModules, ...name.split("/"), "package.json"))) errors.push(`데스크톱 런타임 필수 패키지 없음: ${name}`);
 }
+if (fs.existsSync(appExe)) {
+  const fd = fs.openSync(appExe, "r");
+  const header = Buffer.alloc(64);
+  let machine = 0;
+  try {
+    if (fs.readSync(fd, header, 0, 64, 0) === 64 && header.toString("ascii", 0, 2) === "MZ") {
+      const pe = header.readUInt32LE(0x3c);
+      if (fs.readSync(fd, header, 0, 6, pe) === 6 && header.toString("hex", 0, 4) === "50450000") {
+        machine = header.readUInt16LE(4);
+      }
+    }
+  } finally { fs.closeSync(fd); }
+  const native = ({
+    0x8664: ["codex-win32-x64", "x86_64-pc-windows-msvc"],
+    0xaa64: ["codex-win32-arm64", "aarch64-pc-windows-msvc"],
+  })[machine];
+  if (!native || !fs.existsSync(path.join(runtimeModules, "@openai", native[0], "vendor", native[1], "bin", "codex.exe"))) {
+    errors.push("앱 아키텍처에 맞는 내장 Codex 실행 파일 없음");
+  }
+}
 for (const name of browserOnlyPackages) {
   if (fs.existsSync(path.join(runtimeModules, ...name.split("/")))) errors.push(`브라우저 전용 패키지가 데스크톱 런타임에 중복 포함됨: ${name}`);
 }
 const runtimeFiles = walkFiles(runtimeModules);
+const noticesPath = path.join(resources, "legal", "THIRD-PARTY-NOTICES.md");
+const noticeRows = new Set((fs.existsSync(noticesPath) ? fs.readFileSync(noticesPath, "utf8") : "")
+  .split(/\r?\n/).filter(line => line.startsWith("| ")).map(line => line.split(" | ").slice(0, 2).join(" | ")));
+const bundledPackages = new Set();
+for (const file of runtimeFiles) {
+  if (!/\/node_modules\/(?:@[^/]+\/)?[^/]+\/package\.json$/.test(file.replaceAll("\\", "/"))) continue;
+  const { name, version } = JSON.parse(fs.readFileSync(file, "utf8"));
+  bundledPackages.add(name + "@" + version);
+  if (!noticeRows.has("| " + name + " | " + version)) errors.push("런타임 제3자 고지 누락: " + name + "@" + version);
+}
 const runtimeBytes = runtimeFiles.reduce((sum, file) => sum + fs.statSync(file).size, 0);
 if (!fs.existsSync(runtimeEntry)) {
   errors.push("데스크톱 Studio 런타임 엔트리 없음");
@@ -192,15 +246,25 @@ if (process.platform === "win32") {
 
 let sha256 = "";
 if (fs.existsSync(installer)) sha256 = hash("sha256", installer);
+const village = path.join(resources, "vision-engine", "webapp", "dist", "office-village");
+let officeMemorial = { fileMatches: false, commercialUseConfirmed: false };
+try {
+  const source = JSON.parse(fs.readFileSync(path.join(village, "memorial-source.json"), "utf8"));
+  const sha256 = hash("sha256", path.join(village, "memorial.glb"));
+  officeMemorial = inspectOfficeModel(source, sha256);
+  if (!officeMemorial.fileMatches) errors.push("사무실 기념비 파일이 출처 기록과 다릅니다.");
+} catch { warnings.push("사무실 기념비 출처 기록을 확인하지 못했습니다."); }
 const report = {
+  officeMemorial,
   ok: errors.length === 0,
   version: pkg.version,
   installer,
   bytes: fs.existsSync(installer) ? fs.statSync(installer).size : 0,
   sha256,
+  appSha256: fs.existsSync(appExe) ? hash("sha256", appExe) : "",
   signature,
   appSignature,
-  runtimeDependencies: { files: runtimeFiles.length, bytes: runtimeBytes, requiredPackages: requiredRuntimePackages.length },
+  runtimeDependencies: { files: runtimeFiles.length, noticePackages: bundledPackages.size, bytes: runtimeBytes, requiredPackages: requiredRuntimePackages.length },
   secretScan: { ok: secretFindings.length === 0, findings: secretFindings.length },
   errors,
   warnings,

@@ -7,7 +7,8 @@ export type BackupStatus = {
 
 export type RestoreReceipt = {
   ok: boolean;
-  imported: Array<{ sourceId: string; id: string; copied: boolean }>;
+  assetsNeedingReview?: number;
+  imported: Array<{ sourceId: string; id: string; copied: boolean; assetsNeedingReview?: number }>;
   files: number;
   bytes: number;
   createdAt: string;

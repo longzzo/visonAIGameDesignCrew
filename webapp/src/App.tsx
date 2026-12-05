@@ -4,6 +4,11 @@ import { Onboarding, needsOnboarding } from "./components/Onboarding";
 import { TopBar } from "./components/TopBar";
 import { Sidebar } from "./components/Sidebar";
 import { DialogHost } from "./components/DialogHost";
+import { GoalActivity } from "./components/GoalActivity";
+import { AssetActivity } from "./components/AssetActivity";
+import { listProjects } from "./lib/gdd";
+import { validAssetTarget } from "./lib/asset-activity";
+import { uiAlert, uiConfirm } from "./lib/dialog";
 
 // 화면별 기능을 필요할 때만 내려받아 첫 실행과 업데이트 후 재시작 시간을 줄인다.
 const OfficeView = lazy(() => import("./components/OfficeView").then((module) => ({ default: module.OfficeView })));
@@ -110,6 +115,33 @@ export default function App() {
   } = useVE();
 
   const [onboard, setOnboard] = useState(false);
+  const [assetTarget,setAssetTarget]=useState<{project:string;id:string;request:number;commentVersion?:string;meshVersion?:string;imageVersion?:string}|null>(null);
+  useEffect(()=>{
+    let mounted=true,request=0;
+    const open=(event:Event)=>{
+      const target=(event as CustomEvent).detail;if(!validAssetTarget(target))return;
+      const ticket=++request;
+      void(async()=>{
+        if (!useVE.getState().projects.some(item => item.id === target.project)) {
+          const projects = await listProjects();
+          if (!mounted || ticket !== request) return;
+          if (!projects.some(item => item.id === target.project)) {
+            throw new Error("해당 에셋의 프로젝트가 없습니다. 삭제·복원 여부를 확인하세요.");
+          }
+        }
+        const store=useVE.getState();
+        if(store.activeProject!==target.project&&(store.gddEditing||store.orchRunning||store.artBusy))throw new Error("현재 프로젝트의 문서 편집·회의·이미지 생성을 마친 뒤 다른 프로젝트의 에셋을 여세요.");
+        if(store.artStudioOpen&&!await uiConfirm("에셋 결과로 이동", {message:"열려 있는 아트 화면의 저장하지 않은 입력이 사라질 수 있습니다. 선택한 에셋 결과로 이동할까요?",confirmLabel:"결과로 이동",cancelLabel:"현재 입력 유지"}))return;
+        if(!mounted||ticket!==request)return;
+        await store.setActiveProject(target.project);
+        if(mounted&&ticket===request&&useVE.getState().activeProject===target.project){
+          setAssetTarget({...target,request:ticket});store.closeDocViewer();store.setArtStudioOpen(true);
+        }
+      })().catch(error=>{if(mounted && ticket===request)void uiAlert("에셋 열기 실패",error.message||"프로젝트를 열지 못했습니다.");});
+    };
+    window.addEventListener("ve:open-asset",open);return()=>{mounted=false;window.removeEventListener("ve:open-asset",open);};
+  },[]);
+  useEffect(()=>{if(!artStudioOpen)setAssetTarget(null);},[artStudioOpen]);
   const [onboardPath, setOnboardPath] = useState<"pc" | "keys" | null>(null);
   useEffect(() => {
     void init();
@@ -137,6 +169,8 @@ export default function App() {
     <div className="app">
       {onboard && <Onboarding initialPath={onboardPath} onClose={() => { setOnboard(false); setOnboardPath(null); }} />}
       <TopBar />
+      <GoalActivity />
+      <AssetActivity />
       {conn !== "connected" && conn !== "idle" && <ConnBanner />}
       {deadModels.length > 0 && (
         <div className="app-banner err">
@@ -202,7 +236,7 @@ export default function App() {
         {profileAgent && <AgentProfile />}
         {meetingDiffOpen && <DiffViewer />}
         {docViewer && <DocViewer />}
-        {artStudioOpen && <ArtStudio onClose={() => setArtStudioOpen(false)} />}
+        {artStudioOpen && <ArtStudio target={assetTarget} onClose={() => setArtStudioOpen(false)} />}
         {approvalsOpen && <ApprovalPanel />}
         {failuresOpen && <FailurePanel />}
         {naverOpen && <NaverPanel onClose={() => setNaverOpen(false)} />}

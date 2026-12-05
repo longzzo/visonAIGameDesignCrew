@@ -1,3 +1,5 @@
+import desktopPackage from "../../desktop/package.json" with { type: "json" };
+export const studioVersion = desktopPackage.version;
 // PC 앱 실행 준비 진단/복구 — 비밀값은 반환하지 않고 로컬 요청만 설정을 바꾼다.
 import fs from "node:fs";
 import http from "node:http";
@@ -81,13 +83,16 @@ async function ollamaStatus() {
   const [tags, active] = await Promise.all([requestLocalJson("/api/tags"), requestLocalJson("/api/ps")]);
   const models = Array.isArray(tags?.models) ? tags.models.map((model) => String(model?.name || model?.model || "")).filter(Boolean) : [];
   const runningModels = Array.isArray(active?.models) ? active.models.map((model) => String(model?.name || model?.model || "")).filter(Boolean) : [];
+  const availableFallback = models.find((model) => model === RECOMMENDED_LOCAL_MODEL || model.startsWith(`${RECOMMENDED_LOCAL_MODEL}:`))
+    || models.find((model) => /^qwen3\.5(?::|$)/i.test(model))
+    || models.find((model) => /^qwen3(?::|$)/i.test(model));
   return {
     running: true,
     version: String(version?.version || ""),
     models,
     runningModels,
-    recommendedModel: RECOMMENDED_LOCAL_MODEL,
-    recommendedInstalled: models.some((model) => model === RECOMMENDED_LOCAL_MODEL || model.startsWith(`${RECOMMENDED_LOCAL_MODEL}:`)),
+    recommendedModel: availableFallback || RECOMMENDED_LOCAL_MODEL,
+    recommendedInstalled: Boolean(availableFallback),
   };
 }
 
@@ -193,6 +198,7 @@ export async function getReadiness({ includePaths = true } = {}) {
     codex: { ...subscriptions.codex, workdir: includePaths ? workdir : { ...workdir, dir: "" } },
     aiRuntime: resolveAiRuntime(),
     data: { projects: countProjects(), migration: readJson(path.join(dataRoot(), "migration.json"), null) },
+    studioVersion,
     desktop: process.env.VE_DESKTOP === "1",
     ts: Date.now(),
   };

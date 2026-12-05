@@ -1,3 +1,4 @@
+import { ReportLink } from "./ReportLink";
 import { useEffect, useRef, useState } from "react";
 import { AGENT_MAP, SPECIALISTS } from "../lib/agents";
 import { uiAlert, uiConfirm, uiPrompt } from "../lib/dialog";
@@ -104,6 +105,7 @@ function FeedBubble({ m }: { m: FeedMsg }) {
           </span>
         )}
         <span>{m.text}</span>
+        {m.reportTs !== undefined && <ReportLink timestamp={m.reportTs} />}
         <span className="feed-time">{time}</span>
       </div>
     );

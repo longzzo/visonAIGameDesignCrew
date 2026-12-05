@@ -14,10 +14,10 @@ if (!fs.existsSync(runtimeFile)) {
   throw new Error("독립 실행 서버를 먼저 빌드해야 합니다: npm run build:runtime");
 }
 
-// esbuild의 packages:external 결과에서 실제 런타임 import만 추출한다.
-// React/Three.js처럼 브라우저 dist에 이미 번들된 패키지를 서버 node_modules에 다시 넣지 않는다.
+// esbuild의 packages:external 결과에서 실제 런타임 import를 추출한다.
+// Codex는 JS import 대신 SDK가 가져온 플랫폼별 바이너리의 경로를 찾아 실행한다.
 const runtimeSource = fs.readFileSync(runtimeFile, "utf-8");
-const runtimePackages = new Set();
+const runtimePackages = new Set(["@openai/codex-sdk"]);
 const importPattern = /(?:\bfrom\s+|\bimport\()(["'])([^"']+)\1/g;
 for (const match of runtimeSource.matchAll(importPattern)) {
   const specifier = match[2];

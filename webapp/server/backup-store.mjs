@@ -1,7 +1,12 @@
+import { legacyAssetReview } from "./asset-report-reference.mjs";
+import { publishNewDirectory } from "./publish-directory.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { rebindRestoredGoal } from "./goal-store.mjs";
+import { rebindRestoredHandoff } from "./handoff-store.mjs";
+import { rebindRestoredAsset, inboxName, restoreFrameInbox } from "./asset-store.mjs";
 
 const FORMAT = "vision-engine-project-backup";
 const SCHEMA_VERSION = 1;
@@ -18,10 +23,7 @@ const dataRoot = () => path.resolve(process.env.VE_DATA_ROOT || process.env.VE_R
 const projectsRoot = (root) => path.join(path.resolve(root), "workspace", "projects");
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
-function localRequest(req) {
-  const ip = String(req?.socket?.remoteAddress || "");
-  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(ip);
-}
+import { directStudioRequest as localRequest } from "./request-security.mjs";
 
 function safeRelative(value) {
   const normalized = String(value || "").replaceAll("\\", "/");
@@ -51,6 +53,8 @@ function projectEntries(root, projectId = "") {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
+const GDD_STAGE = /^\.gdd-write-[a-f0-9-]{36}\.tmp$/;
+
 function walkProject(directory) {
   const output = [];
   const stack = [directory];
@@ -58,7 +62,9 @@ function walkProject(directory) {
     const current = stack.pop();
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       if (entry.name === "desktop.ini" || entry.name === ".DS_Store") continue;
+      if (current === directory && GDD_STAGE.test(entry.name)) continue;
       const absolute = path.join(current, entry.name);
+      if (["goals", "handoffs", "asset-pipeline", "frame-inbox", "frame-access", "playtests", "steam-release", "mobile-release", "game-skills", "chat-files"].includes(path.relative(directory, current)) && (entry.name.startsWith(".store.lock") || entry.name.endsWith(".tmp"))) continue;
       if (entry.isDirectory()) stack.push(absolute);
       else if (entry.isFile()) output.push(absolute);
     }
@@ -165,10 +171,11 @@ function validateBackup(document) {
 }
 
 function uniqueRestoreId(base, destinationRoot, suffix, reserved) {
-  if (!fs.existsSync(path.join(destinationRoot, base)) && !reserved.has(base)) return base;
+  if (!fs.existsSync(path.join(destinationRoot, base))) return base;
   const stem = base.slice(0, 24).replace(/-+$/, "") || "project";
   for (let index = 0; index < 1000; index += 1) {
-    const candidate = `${stem}-restore-${suffix}${index ? `-${index}` : ""}`.slice(0, 41).replace(/-+$/, "");
+    const ending = `-restore-${suffix}${index ? `-${index}` : ""}`;
+    const candidate = stem.slice(0, 41 - ending.length).replace(/-+$/, "") + ending;
     if (SAFE_PROJECT.test(candidate) && !fs.existsSync(path.join(destinationRoot, candidate)) && !reserved.has(candidate)) return candidate;
   }
   throw new Error("복원 프로젝트 id를 만들 수 없습니다.");
@@ -181,33 +188,83 @@ export function restoreProjectBackup(buffer, { root = dataRoot(), now = new Date
   fs.mkdirSync(destinationRoot, { recursive: true });
   const stageParent = path.join(path.resolve(root), "workspace", ".restore-staging");
   fs.mkdirSync(stageParent, { recursive: true });
-  const stage = fs.mkdtempSync(path.join(stageParent, "restore-"));
   const suffix = now.getTime().toString(36).slice(-7);
-  const reserved = new Set();
+  // 충돌 사본의 이름이 같은 백업에 들어 있는 다른 프로젝트의 원래 ID를 차지하지 않게 한다.
+  const reserved = new Set(validated.projects.map(project => project.id));
   const plan = validated.projects.map((project) => {
     const targetId = uniqueRestoreId(project.id, destinationRoot, suffix, reserved);
     reserved.add(targetId);
     return { ...project, targetId, conflict: targetId !== project.id };
   });
+  const stage = fs.mkdtempSync(path.join(stageParent, "restore-"));
   const completed = [];
+  const reviewCounts = new Map();
   try {
     for (const project of plan) {
       const stagedProject = path.join(stage, project.targetId);
+      const inboxes = new Map(project.files.filter(f => /^frame-inbox\//i.test(f.relative) && !f.relative.endsWith(".tmp"))
+        .map(f => [f.relative,f.data]));
+      const metadata = JSON.parse(project.files.find(file => file.relative === "project.json").data.toString("utf8"));
       for (const file of project.files) {
+        if (/^frame-inbox\//i.test(file.relative)) continue;
+        if (GDD_STAGE.test(file.relative)) continue;
+        if (/^(?:goals|handoffs|asset-pipeline|frame-access|playtests|steam-release|mobile-release|game-skills|chat-files)\/(?:\.store\.lock(?:\.recovery)?|[^/]+\.tmp)$/.test(file.relative)) continue;
+        if (file.relative === "context-pack.json" || file.relative === "context-pack.md") continue;
         const output = path.join(stagedProject, ...file.relative.split("/"));
         fs.mkdirSync(path.dirname(output), { recursive: true });
-        fs.writeFileSync(output, file.data);
+        if (/^goals\/goal-[a-z0-9-]+\.json$/.test(file.relative)) {
+          const goal = rebindRestoredGoal(JSON.parse(file.data.toString("utf8")), project.id, project.targetId);
+          if (file.relative !== `goals/${goal.id}.json`) throw new Error("백업 목표 파일명과 ID가 다릅니다.");
+          fs.writeFileSync(output, JSON.stringify(goal, null, 2), "utf8");
+        } else if (/^handoffs\/handoff-[a-f0-9]{64}\.json$/.test(file.relative)) {
+          const handoff = rebindRestoredHandoff(JSON.parse(file.data.toString("utf8")), project.id, project.targetId);
+          if (file.relative !== `handoffs/${handoff.id}.json`) throw new Error("백업 인수인계 파일명과 ID가 다릅니다.");
+          fs.writeFileSync(output, JSON.stringify(handoff, null, 2), "utf8");
+        } else if (/^asset-pipeline\/asset-[a-f0-9-]{36}\.json$/.test(file.relative)) {
+          const asset = rebindRestoredAsset(JSON.parse(file.data.toString("utf8")), project.id, project.targetId);
+          if (file.relative !== `asset-pipeline/${asset.id}.json`) throw new Error("에셋 파일명과 ID가 다릅니다.");
+          if (asset.status === "review") reviewCounts.set(project.targetId, (reviewCounts.get(project.targetId) || 0) + 1);
+          fs.writeFileSync(output, JSON.stringify(asset), "utf8");
+          for (const evidence of asset.buildEvidence || []) {
+            const name = "frame-inbox/" + inboxName(project.id,asset.id,evidence.id);
+            if (!inboxes.has(name)) continue;
+            const rows = restoreFrameInbox(inboxes.get(name),asset,evidence,project.id);
+            const dir = path.join(stagedProject,"frame-inbox");
+            fs.mkdirSync(dir,{recursive:true});
+            fs.writeFileSync(path.join(dir,inboxName(project.targetId,asset.id,evidence.id)),JSON.stringify(rows),{flag:"wx",mode:0o600});
+            inboxes.delete(name);
+          }
+        } else if ((project.conflict || metadata.sourceProjectId) && /^reports\/\d+\.json$/.test(file.relative)) {
+          let report;
+          try { report = JSON.parse(file.data.toString("utf8")); } catch {}
+          const reference = !report?.assetReview && legacyAssetReview(report, project.id, metadata.sourceProjectId);
+          if (reference) fs.writeFileSync(output, JSON.stringify({ ...report, assetReview: reference }), "utf8");
+          else fs.writeFileSync(output, file.data);
+        } else if (file.relative === "context-policy.json") {
+          let policy;
+          try { policy = JSON.parse(file.data.toString("utf8")); } catch {}
+          if (policy && typeof policy === "object" && Object.hasOwn(policy, "meetingHandoffs")) {
+            delete policy.meetingHandoffs;
+            fs.writeFileSync(output, JSON.stringify(policy, null, 2), "utf8");
+          } else fs.writeFileSync(output, file.data);
+        } else fs.writeFileSync(output, file.data);
       }
+      if (inboxes.size) throw new Error("검토 수신함에 대응하는 원본 빌드가 없습니다.");
       const metadataPath = path.join(stagedProject, "project.json");
-      const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8"));
-      if (project.conflict) metadata.name = `${String(metadata.name).trim()} (복원본)`;
+      if (Object.hasOwn(metadata, "id")) metadata.id = project.targetId;
+      if (project.conflict) {
+        const name = String(metadata.name).trim();
+        const baseName = metadata.sourceProjectId ? name.replace(/(?: \(복원본\))+$/, "") : name;
+        metadata.name = baseName + " (복원본)";
+        delete metadata.lastOpenedAt;
+      }
       metadata.importedAt = now.getTime();
       metadata.sourceProjectId = project.id;
       fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf-8");
     }
     for (const project of plan) {
       const destination = path.join(destinationRoot, project.targetId);
-      fs.renameSync(path.join(stage, project.targetId), destination);
+      publishNewDirectory(path.join(stage, project.targetId), destination);
       completed.push(destination);
     }
   } catch (error) {
@@ -218,7 +275,9 @@ export function restoreProjectBackup(buffer, { root = dataRoot(), now = new Date
   }
   return {
     ok: true,
-    imported: plan.map((project) => ({ sourceId: project.id, id: project.targetId, copied: project.conflict })),
+    imported: plan.map((project) => ({ sourceId: project.id, id: project.targetId, copied: project.conflict,
+      ...(reviewCounts.has(project.targetId) && { assetsNeedingReview: reviewCounts.get(project.targetId) }) })),
+    assetsNeedingReview: Array.from(reviewCounts.values()).reduce((sum, count) => sum + count, 0),
     files: validated.fileCount,
     bytes: validated.totalBytes,
     createdAt: String(document.createdAt || ""),

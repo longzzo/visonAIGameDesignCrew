@@ -1,6 +1,6 @@
-import { useRef, useState, useEffect, useMemo } from "react";
+import { Component, Suspense, type ReactNode, useRef, useState, useEffect, useMemo } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls, Html, ContactShadows, MeshReflectorMaterial, Sparkles, Float } from "@react-three/drei";
+import { useGLTF, OrbitControls, Html, ContactShadows, MeshReflectorMaterial, Sparkles, Float } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette, SMAA } from "@react-three/postprocessing";
 import { Group, Vector3 } from "three";
 import { AGENTS, AGENT_MAP } from "../lib/agents";
@@ -977,32 +977,59 @@ const BUILDINGS: [number, number, number, number, number][] = [
   [-2, 32, 8, 11, 0],
   [18, 30, 6, 16, 1],
 ];
-function Building({ x, z, w, h, v, P, seed }: { x: number; z: number; w: number; h: number; v: number; P: Pal; seed: number }) {
-  return (
-    <group position={[x, 0, z]}>
-      <mesh position={[0, h / 2 - 0.3, 0]}>
-        <boxGeometry args={[w, h, w]} />
-        <meshStandardMaterial color={v ? P.buildingB : P.building} />
-      </mesh>
-      {/* 창문 스트립 (전면/측면 3열) */}
-      {[0, 1].map((face) =>
-        [-w * 0.26, 0, w * 0.26].map((off, i) => (
-          <mesh
-            key={`${face}-${i}`}
-            position={face ? [off, h / 2 - 0.3, w / 2 + 0.02] : [w / 2 + 0.02, h / 2 - 0.3, off]}
-            rotation={face ? [0, 0, 0] : [0, Math.PI / 2, 0]}
-          >
-            <planeGeometry args={[w * 0.16, h * 0.82]} />
-            <meshStandardMaterial
-              color={P.winColor}
-              emissive={P.winColor}
-              emissiveIntensity={P.winE * ((seed + i + face) % 3 === 0 ? 0.25 : 1)}
-            />
-          </mesh>
-        ))
-      )}
-    </group>
-  );
+function GuildHouse({ x, z, w, h, v }: { x: number; z: number; w: number; h: number; v: number }) {
+  const wall = h * 0.31;
+  return <group position={[x, -0.3, z]}>
+    <mesh position={[0, wall / 2, 0]}><boxGeometry args={[w, wall, w]} /><meshStandardMaterial color="#dfc79c" /></mesh>
+    <mesh position={[0, wall + w * 0.32, 0]} rotation={[0, Math.PI / 4, 0]}>
+      <coneGeometry args={[w * 0.84, w * 0.64, 4]} /><meshStandardMaterial color={v ? "#375e67" : "#934c46"} flatShading /></mesh>
+    {[-1, 1].map(sign => <group key={sign}>
+      <mesh position={[sign * (w / 2 - 0.12), wall / 2, 0]}><boxGeometry args={[0.3, wall, w + 0.12]} /><meshStandardMaterial color="#63422f" /></mesh>
+      <mesh position={[sign * w * 0.28, wall * 0.59, w / 2 + 0.03]}><boxGeometry args={[0.85, 1.05, 0.08]} />
+        <meshStandardMaterial color="#ffda90" emissive="#de943c" emissiveIntensity={0.65} /></mesh>
+    </group>)}
+    <mesh position={[0, 1, w / 2]}><boxGeometry args={[1.2, 2, 0.18]} /><meshStandardMaterial color="#63422f" /></mesh>
+  </group>;
+}
+
+function Memorial() {
+  const { scene } = useGLTF("/office-village/memorial.glb");
+  return <primitive object={scene} scale={3.6} position={[0, 2.28, 0]} />;
+}
+
+class MemorialBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? null : this.props.children; }
+}
+
+function GuildQuestBoard() {
+  return <group position={[9, -0.3, 13.7]}>
+    {[-1.25, 1.25].map(x => <mesh key={x} position={[x, 1.35, 0]}>
+      <boxGeometry args={[0.26, 2.7, 0.3]} /><meshStandardMaterial color="#63422f" />
+    </mesh>)}
+    <mesh position={[0, 2, 0]}><boxGeometry args={[3.2, 1.55, 0.25]} /><meshStandardMaterial color="#9e704c" /></mesh>
+    <mesh position={[0, 2.85, 0]}><boxGeometry args={[3.55, 0.25, 0.62]} /><meshStandardMaterial color="#375e67" /></mesh>
+    <Html center style={{ whiteSpace: "nowrap" }} position={[0, 2.05, 0.2]} distanceFactor={18} zIndexRange={[10, 0]}>
+      <button className="btn small" aria-label="길드 의뢰 게시판에서 목표 작업판 열기"
+        onClick={() => window.dispatchEvent(new Event("ve:open-goal-board"))}>길드 의뢰 게시판</button>
+    </Html>
+  </group>;
+}
+function GuildMonument() {
+  return <group position={[4, 0, 16.7]} rotation={[0, 0.35, 0]}>
+    <mesh position={[0, 0.24, 0]}><cylinderGeometry args={[1.6, 1.85, 0.48, 8]} /><meshStandardMaterial color="#807970" /></mesh>
+    {import.meta.env.VE_OFFICE_MODEL
+      ? <MemorialBoundary><Suspense fallback={null}><Memorial /></Suspense></MemorialBoundary>
+      : <mesh position={[0, 2.28, 0]} scale={[0.85, 1.65, 0.85]}>
+          <octahedronGeometry args={[1]} />
+          <meshStandardMaterial color="#68e4dc" emissive="#165760" flatShading />
+        </mesh>}
+    {[-2.3, 2.3].map(x => <group key={x} position={[x, 0, 0]}>
+      <mesh position={[0, 1.05, 0]}><cylinderGeometry args={[0.1, 0.17, 2.1, 6]} /><meshStandardMaterial color="#654c35" /></mesh>
+      <mesh position={[0, 2.26, 0]}><octahedronGeometry args={[0.45]} /><meshStandardMaterial color="#ffd393" emissive="#ff963f" emissiveIntensity={1.4} /></mesh>
+    </group>)}
+  </group>;
 }
 
 function Tree({ pos, s = 1, P }: { pos: V3; s?: number; P: Pal }) {
@@ -1016,35 +1043,6 @@ function Tree({ pos, s = 1, P }: { pos: V3; s?: number; P: Pal }) {
         <sphereGeometry args={[0.62, 10, 8]} />
         <meshStandardMaterial color={P.tree} />
       </mesh>
-    </group>
-  );
-}
-
-function Car({ z, color, P }: { z: number; color: string; P: Pal }) {
-  const ref = useRef<Group>(null);
-  useFrame((state) => {
-    const g = ref.current;
-    if (!g) return;
-    const t = state.clock.elapsedTime;
-    g.position.x = ((t * 4 + z * 7) % 76) - 38;
-  });
-  return (
-    <group ref={ref} position={[0, 0, z]}>
-      <mesh position={[0, 0.32, 0]}>
-        <boxGeometry args={[1.5, 0.4, 0.75]} />
-        <meshStandardMaterial color={color} />
-      </mesh>
-      <mesh position={[0.1, 0.62, 0]}>
-        <boxGeometry args={[0.8, 0.32, 0.65]} />
-        <meshStandardMaterial color="#d8e2ec" />
-      </mesh>
-      {[-0.5, 0.5].map((x) => (
-        <mesh key={x} position={[x, 0.14, 0.3]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.14, 0.14, 0.66, 10]} />
-          <meshStandardMaterial color="#20242c" />
-        </mesh>
-      ))}
-      {P.winE > 0 && <pointLight position={[0.8, 0.35, 0]} intensity={2.5} color="#ffe9b0" distance={3} />}
     </group>
   );
 }
@@ -1066,13 +1064,6 @@ function City({ P }: { P: Pal }) {
         <planeGeometry args={[4, 220]} />
         <meshStandardMaterial color={P.road} />
       </mesh>
-      {/* 중앙선 */}
-      {Array.from({ length: 16 }, (_, i) => (
-        <mesh key={i} position={[-36 + i * 4.8, -0.29, 17.5]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[1.6, 0.16]} />
-          <meshStandardMaterial color={P.roadLine} />
-        </mesh>
-      ))}
       {/* 인도 (플레이트 둘레) */}
       <mesh position={[0, -0.315, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[42, 32]} />
@@ -1080,7 +1071,7 @@ function City({ P }: { P: Pal }) {
       </mesh>
       {/* 빌딩 + 나무 + 차 */}
       {BUILDINGS.map(([x, z, w, h, v], i) => (
-        <Building key={i} x={x} z={z} w={w} h={h} v={v} P={P} seed={i} />
+        <GuildHouse key={i} x={x} z={z} w={w} h={h} v={v} />
       ))}
       {(
         [
@@ -1089,8 +1080,6 @@ function City({ P }: { P: Pal }) {
       ).map(([x, z], i) => (
         <Tree key={i} pos={[x, -0.32, z]} s={0.9 + (i % 3) * 0.25} P={P} />
       ))}
-      <Car z={16.6} color="#e05a5a" P={P} />
-      <Car z={18.4} color="#3d6fb4" P={P} />
     </group>
   );
 }
@@ -1271,9 +1260,11 @@ function OfficeScene({
       const nowMs = Date.now();
       // 만료·업무 복귀 정리 (한쪽이 일하러 가면 파트너도 함께 복귀)
       for (const id of Object.keys(br)) {
+        const currentBreak = br[id];
+        if (!currentBreak) continue; // 앞선 직원 정리에서 함께 복귀한 파트너
         const busy = (s.agentStatus[id] ?? "idle") === "running" || s.meetingMembers.includes(id);
-        if (br[id].until < nowMs || busy) {
-          const p = br[id].partner;
+        if (currentBreak.until < nowMs || busy) {
+          const p = currentBreak.partner;
           delete br[id];
           if (p && br[p]) delete br[p];
         }
@@ -1415,6 +1406,8 @@ function OfficeScene({
 
       <City P={P} />
       <Plate P={P} night={night} />
+      <GuildMonument />
+      <GuildQuestBoard />
       <CeoRoom P={P} />
       <MeetingRoom P={P} active={meetingMembers.length > 0} />
       <Lounge P={P} night={night} />

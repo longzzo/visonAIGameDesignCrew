@@ -1460,7 +1460,7 @@ export function revisePrompt(author: AgentDef, reviewer: AgentDef, review: strin
  * "Agent couldn't generate a response"(incomplete_turn)를 돌려줘 오너에겐 그냥 오류로 보인다.
  * (같은 함정 때문에 healthCheck도 "상태 점검" 표현을 피해 에코 요청을 쓴다.)
  */
-export function chatPrompt(agent: AgentDef, context: string, question: string): string {
+export function chatPrompt(agent: AgentDef, context: string, question: string, hasFiles = false): string {
   return [
     `너는 ${agent.name}(${agent.role})다. 지금 오너와 1:1로 대화 중이다.`,
     ``,
@@ -1470,6 +1470,7 @@ export function chatPrompt(agent: AgentDef, context: string, question: string): 
     question,
     ``,
     `[답변 규칙]`,
+    ...(hasFiles ? ["- 이번 메시지에 제공된 이미지와 [사용자가 첨부한 검토 자료]를 답변의 근거로 활용해라. 일부만 전달된 문서는 확인한 범위를 밝혀라."] : []),
     `- 위 [현재 스튜디오 상황]으로 답할 수 있으면 **도구를 호출하지 마라.** 세션·메모리·상태 조회 도구를 뒤지지 말고 곧바로 문장으로 답해라 — 도구만 부르다 답을 못 쓰면 오너 화면엔 오류로 뜬다.`,
     `- 반드시 한국어로, 3~8줄로 간결하게. 이모지·특수기호는 최소로.`,
     `- 위 정보에 없는 것은 지어내지 말고 "그건 지금 화면에 없다"고 말한 뒤, 알려면 무엇이 필요한지 짚어라.`,

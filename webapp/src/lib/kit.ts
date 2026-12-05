@@ -32,6 +32,43 @@ export async function saveKitFiles(project: string, files: { path: string; conte
   return j.saved as number;
 }
 
+export interface KitDataVersion { content: string | null; version: string | null }
+export interface KitDataConflict { key: string; path: string; base: string; saved: string; mine: string }
+export type KitDataSaveResult =
+  | { ok: true; data: KitDataVersion; merged: boolean }
+  | { ok: false; battlePreview?: string; currentVersion: string | null; conflicts: KitDataConflict[]; error: string };
+
+function editUrl(action: "data-file" | "data-edit", project: string, path: string) {
+  return "/api/kit/" + action + "?" + new URLSearchParams({ project, path }).toString();
+}
+
+export async function readKitData(project: string, path: string): Promise<KitDataVersion> {
+  const response = await fetch(editUrl("data-file", project, path));
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "데이터 파일 읽기 실패");
+  return result;
+}
+
+export async function pollKitData(project: string, path: string, version: string, signal: AbortSignal) {
+  const response = await fetch(editUrl("data-file", project, path), {
+    signal, cache: "no-store", headers: { "If-None-Match": '"' + version + '"' },
+  });
+  if (response.status === 304) return null;
+  if (!response.ok) throw new Error("공동 편집 상태를 확인할 수 없습니다.");
+  return await response.json() as KitDataVersion;
+}
+
+export async function saveKitData(project: string, path: string, baseline: KitDataVersion, content: string,
+  resolution?: { conflictVersion: string | null; choices: Record<string, "mine" | "saved"> }): Promise<KitDataSaveResult> {
+  const response = await fetch(editUrl("data-edit", project, path), {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ base: baseline.content, baseVersion: baseline.version, content, ...resolution }),
+  });
+  const result = await response.json();
+  if (!response.ok && response.status !== 409) throw new Error(result.error || "데이터 파일 저장 실패");
+  return result;
+}
+
 export function kitFileUrl(project: string, filePath: string): string {
   return `/api/kit/file?project=${encodeURIComponent(project)}&path=${encodeURIComponent(filePath)}`;
 }

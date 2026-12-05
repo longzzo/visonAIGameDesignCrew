@@ -1,8 +1,10 @@
 // 마스터 GDD 마크다운 섹션 조작 + 로컬 API(/api/gdd, /api/projects) 입출력
+import type { GddConflict, GddResolution } from "../../shared/gdd-edit";
 
 export interface GddState {
   markdown: string;
   mtime: number;
+  revision: string;
 }
 
 export interface ProjectInfo {
@@ -75,15 +77,39 @@ export async function fetchGdd(project: string): Promise<GddState> {
   return (await r.json()) as GddState;
 }
 
-export async function saveGdd(project: string, markdown: string): Promise<number> {
+export class GddEditConflictError extends Error {
+  constructor(message: string, readonly revision: string, readonly conflicts: GddConflict[]) { super(message); }
+}
+
+type EditSnapshot = { base: string; resolution?: GddResolution } | { expectedRevision: string };
+
+export async function saveGdd(project: string, markdown: string, snapshot: EditSnapshot): Promise<GddState & { merged: boolean }> {
   const r = await fetch(`/api/gdd?project=${encodeURIComponent(project)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ markdown }),
-  });
+    body: JSON.stringify({ markdown, ...snapshot }),
+  }).catch(() => { throw new Error("기획서 서버에 연결하지 못했습니다. 연결을 확인한 뒤 다시 저장하세요."); });
   const j = await r.json();
+  if (r.status === 409 && typeof j.revision === "string" && Array.isArray(j.conflicts)) throw new GddEditConflictError(j.error, j.revision, j.conflicts);
   if (!r.ok || !j.ok) throw new Error(j.error || `GDD 저장 실패 (${r.status})`);
-  return j.mtime as number;
+  return j;
+}
+
+const draftKey = (project: string) => `ve-gdd-draft:${project}`;
+export function readGddDraft(project: string): { base: string; markdown: string } | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey(project)) ?? "null");
+    if (typeof draft?.base === "string" && typeof draft.markdown === "string") return draft;
+  } catch { /* 사용 불가능한 저장소는 열린 편집기의 입력만 사용한다. */ }
+  return null;
+}
+
+export function persistGddDraft(project: string, base: string, markdown: string) {
+  try {
+    if (markdown === base) sessionStorage.removeItem(draftKey(project));
+    else sessionStorage.setItem(draftKey(project), JSON.stringify({ base, markdown }));
+    return true;
+  } catch { return false; }
 }
 
 /* ── GDD 버전 히스토리 ─────────────────────────────── */
@@ -95,7 +121,7 @@ export interface GddVersion {
 
 export async function listGddVersions(project: string): Promise<GddVersion[]> {
   const r = await fetch(`/api/gdd/history?project=${encodeURIComponent(project)}`);
-  if (!r.ok) return [];
+  if (!r.ok) throw new Error("기획서 버전 목록 조회 실패");
   return (await r.json()).versions ?? [];
 }
 
@@ -105,15 +131,15 @@ export async function fetchGddVersion(project: string, ts: number): Promise<stri
   return (await r.json()).markdown ?? "";
 }
 
-export async function restoreGddVersion(project: string, ts: number): Promise<{ markdown: string; mtime: number }> {
+export async function restoreGddVersion(project: string, ts: number, expectedRevision: string): Promise<GddState> {
   const r = await fetch(`/api/gdd/restore?project=${encodeURIComponent(project)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ts }),
+    body: JSON.stringify({ ts, expectedRevision }),
   });
   const j = await r.json();
   if (!r.ok || !j.ok) throw new Error(j.error || "복원 실패");
-  return { markdown: j.markdown, mtime: j.mtime };
+  return j;
 }
 
 /* ── 채팅/피드 영속화 ──────────────────────────────── */

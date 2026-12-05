@@ -14,6 +14,17 @@ const DEFAULT_CSP = [
   "form-action 'self'",
 ].join("; ");
 
+export function directStudioRequest(req) {
+  const headers = req.headers || {};
+  const { host, origin } = headers;
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress)
+    || !/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host ?? "")
+    || Object.keys(headers).some(key => /^(?:forwarded|x-forwarded-.*|x-real-ip|via|cf-connecting-ip)$/i.test(key))) return false;
+  const scheme = req.socket.encrypted ? "https" : "http";
+  return (!origin || origin === `${scheme}://${host}`)
+    && (!headers["sec-fetch-site"] || ["same-origin", "none"].includes(headers["sec-fetch-site"]));
+}
+
 export function hostnameAllowed(hostname, extraHosts = []) {
   const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
   if (!h) return false;

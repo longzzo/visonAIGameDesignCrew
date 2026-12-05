@@ -25,4 +25,5 @@ export function runClaudeSubscription(options: {
   onStep?: (step: any) => void;
   signal?: AbortSignal;
   allowReadTools?: boolean;
-}): Promise<{ ok: boolean; final: string; empty: boolean }>;
+  model?: string;
+}): Promise<{ ok: boolean; final: string; empty: boolean; model?: string; actualModel?: string | null; usage?: unknown }>;

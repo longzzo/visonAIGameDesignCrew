@@ -1,10 +1,14 @@
 # 🎮 Vision Engine
 
-> 게임 아이디어 한 줄을 넣으면, **AI 에이전트들이 3D 사무실에서 직급에 따라 협업**해 게임 기획서(GDD)를 쓰고, 서로 검토·채점하고, 개발 착수 킷까지 뽑아주는 **1인 게임 개발 스튜디오**.
+> 게임 팀이 AI와 함께 기획하고, 아트를 수정하고, 테스트 결과와 출시 자료를 검토하는 Windows 제작 도구입니다. 최종 결정은 팀에서 내립니다.
+
+**공개 개발판 4.5.120**은 `deginer-test` 브랜치의 앱 소스입니다. [설치 AI에게 전달할 안내](AI_SETUP_PROMPT.txt)에 구독만으로 시작하는 방법과 선택형 로컬·API 설정, 빌드 검증 절차가 있습니다. 사내 게임과 미리보기 키트, 별도 기념비 모델, 팀의 검증 자료는 포함하지 않습니다. Releases의 설치 파일은 버전과 출처를 별도로 확인하세요.
 
 기획팀이 회의해서 세계관·게임플레이·시스템·밸런스·UI·수익모델·아트를 설계하고, 팀장이 취합해 대표에게 올리면, 개발팀이 이어받아 **유니티 개발 문서 + 밸런스 CSV + 에셋 목록 + C# 스켈레톤 + 플레이 가능한 프로토타입**을 ZIP 하나로 만들어 냅니다. 기본값은 **Claude Code·Codex 공식 CLI의 기존 구독 사용량**이며, 로컬 Ollama/OpenClaw와 사용자가 직접 등록한 API 제공자는 선택형 고급 경로로 유지됩니다.
 
 > **처음이라면 → [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)** 에 15분 설치 walkthrough가 있습니다. 아래는 기능 요약과 빠른 설치입니다.
+
+> **AI에게 설치를 맡기려면 → [AI_SETUP_PROMPT.txt](AI_SETUP_PROMPT.txt)** 를 첨부하고 “이 파일을 따라 내 PC에 설치·설정해 줘”라고 요청하세요. 구독 단독 사용, 역할별 로컬·NVIDIA 배정, 데이터 보존, 실행 검증 절차가 들어 있습니다. 키나 비밀번호는 파일에 적지 마세요.
 
 ---
 
@@ -54,7 +58,7 @@
 - 기존 기획 **PDF 가져오기**(스캔 PDF는 로컬 OCR), 옵시디안 볼트 연동·지식 학습
 
 ### 💰 비용·보안 가드
-- **구독 AI 기본 실행**: Claude Code가 총괄·기획·검토하고 Codex가 코드 구현. 각 공식 CLI의 저장된 로그인을 그대로 사용하며 OAuth 토큰을 읽거나 구독을 API 키로 변환하지 않음
+- **구독 AI 기본 실행**: 자동 배정한 개발 목표에서는 Codex가 기획·총괄·최종 검토를 맡고 Claude Code가 주로 구현합니다. 각 공식 CLI의 저장된 로그인을 그대로 사용하며 OAuth 토큰을 읽거나 구독을 API 키로 변환하지 않음
 - **API 과금 차단**: 구독 모드에서는 OpenAI·Anthropic API 키, 커스텀 엔드포인트, Bedrock/Vertex/Foundry 변수를 하위 프로세스에 전달하지 않는 fail-closed 정책
 - **비용 폭탄 방지**: 10분당 LLM 호출 상한(클라이언트+서버 이중), 무한 반복 시 자동 차단·중단
 - **사용량·크레딧 창**: 호출 수·토큰·추정 비용(모델별 단가)
@@ -75,32 +79,34 @@
 
 ### 방법 A — 데스크톱 설치본 (가장 쉬움)
 [**Releases**](https://github.com/longzzo/visonAIGameDesignCrew/releases)에서 최신 `VisionEngine-Setup-x.y.z.exe`를 받아 실행하면 설치 + **바탕화면 바로가기**가 생깁니다.
-> 구독 모드는 **ChatGPT에 로그인된 Codex CLI**가 필요합니다. Claude를 총괄로 쓰려면 Claude Pro/Max 계정으로 Claude Code에도 로그인하세요. 로컬 모드는 OpenClaw + Ollama를 사용합니다.
+> 설치 후 바탕화면의 **Vision Engine**을 엽니다. 밸런스 편집·에셋 대장·보고서에는 AI 로그인이 필요 없습니다. 구독 AI를 사용할 때 **구독으로 시작**에서 사용하는 Codex 또는 Claude 계정으로 로그인하세요. 설치본에는 Studio 실행 환경과 Codex가 포함됩니다.
 
-### 방법 B — 소스에서 원클릭 실행 (권장)
+간단한 작업을 로컬 또는 NVIDIA 평가 모델로 처리하려면 **모델 자동 배치 · 실제 실행**에서 해당 역할의 단순 작업 경로를 선택하세요. 이 경로는 사용 가능한 모델이 없으면 요청을 중단합니다.
+
+### 방법 B — 소스에서 실행 (개발자용)
 
 **준비물**
 
 | 항목 | 필수 | 비고 |
 |---|:---:|---|
-| Windows 10/11, [Node.js](https://nodejs.org) 20+ | ✅ | |
-| [Ollama](https://ollama.com) + `qwen3.5:4b` | ✅ | 무료 로컬 모델 (VRAM 8GB 권장, 도구 호출·추론·이미지 입력) |
+| Windows 10/11, [Node.js](https://nodejs.org) | ✅ | lockfile 의존성의 engines 확인. 현재 Vite: `^20.19.0 또는 >=22.12.0` |
+| [Ollama](https://ollama.com) + 로컬 모델 | 선택 | 로컬 실행·대체를 원할 때만 설치. 구독 사용에는 불필요 |
 | [Git](https://git-scm.com) | ✅ | |
 | ChatGPT 계정 + Codex CLI | 권장 | 설치본에 Codex 포함. 시스템 상태센터에서 ChatGPT 로그인 |
-| Claude Pro/Max + Claude Code | 선택 | 총괄·기획·검토 품질 경로. 없으면 Codex 구독이 읽기 전용으로 대체 |
-| NVIDIA NIM 키 ([build.nvidia.com](https://build.nvidia.com)) | 선택 | 회의 품질·속도 향상 (무료 크레딧) |
+| Claude Pro/Max + Claude Code | 선택 | 자동 배정한 개발 목표의 주 구현 담당 |
+| NVIDIA NIM 키 ([build.nvidia.com](https://build.nvidia.com)) | 선택 | 사용자가 허용한 공개·비기밀 평가 자료에 사용. 계정별 이용 조건 확인 |
 | Stable Diffusion (Forge), Tailscale, Obsidian | 선택 | 아트 생성 / 원격 접속 / 노트 학습 |
 
 **실행**
 
 ```bat
-git clone https://github.com/longzzo/visonAIGameDesignCrew.git vision-engine
+git clone --branch deginer-test --single-branch https://github.com/longzzo/visonAIGameDesignCrew.git vision-engine
 cd vision-engine
-ollama pull qwen3.5:4b
-VisionEngine-Start.bat
+npm ci --prefix webapp
+npm run dev --prefix webapp
 ```
 
-런처가 OpenClaw 게이트웨이와 웹앱을 함께 띄우고 브라우저를 엽니다. 다른 런처:
+`http://127.0.0.1:5199`를 열고 **구독으로 시작**을 선택합니다. OpenClaw·로컬 실행을 선택한 경우에는 별도 준비 후 기존 런처를 사용할 수 있습니다:
 - `VisionEngine-Local.bat` — 이 PC 전용(가장 안전)
 - `VisionEngine-Mobile.bat` — Tailscale로 폰·노트북에서 접속
 - `VisionEngine-Desktop.bat` — Electron 데스크톱 셸

@@ -3,7 +3,7 @@
 //   · 서버 PC(이 노트북): 로컬 서버를 재사용/자동 기동해서 로드
 //   · 클라이언트 PC(다른 컴퓨터): 설정된 서버 주소(예: 노트북의 Tailscale 주소)로 접속
 // 서버 주소는 첫 실행 설정 화면 또는 연결 실패 시 설정 화면에서 저장한다.
-const { app, BrowserWindow, shell, Menu, ipcMain, Tray, globalShortcut, nativeImage, dialog, session, utilityProcess } = require("electron");
+const { app, BrowserWindow, shell, Menu, ipcMain, Tray, globalShortcut, nativeImage, dialog, session, protocol, utilityProcess } = require("electron");
 const { autoUpdater } = require("electron-updater");
 const { spawn, spawnSync } = require("node:child_process");
 const path = require("node:path");
@@ -12,7 +12,7 @@ const os = require("node:os");
 const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
-const { fileURLToPath } = require("node:url");
+const SETTINGS_URL = "ve-desktop://app/settings.html";
 const { createPreUpdateProjectBackup } = require("./update-backup.cjs");
 
 // 패키지 E2E/기업 배포 검증은 실제 사용자 데이터와 완전히 분리된 경로에서 실행한다.
@@ -596,6 +596,7 @@ let runtimeRestartTimer = null;
 let runtimeRestartAttempts = 0;
 let runtimeRestarting = false;
 let runtimeSpawnedAt = 0;
+let studioStartup = null;
 let win = null;
 let splashWin = null;
 let currentTarget = LOCAL_URL;
@@ -890,26 +891,49 @@ function openDiagnosticFolder() {
   void shell.openPath(dir);
 }
 
-function ping(base) {
+function readStudioHealth(base) {
   return new Promise((resolve) => {
     let u;
     try {
       u = new URL("/api/health", base);
     } catch {
-      resolve(false);
+      resolve(null);
       return;
     }
+    if (!["http:", "https:"].includes(u.protocol)) return resolve(null);
     const mod = u.protocol === "https:" ? https : http;
-    const req = mod.get(u, { timeout: 2500 }, (res) => {
-      res.resume();
-      resolve((res.statusCode ?? 500) < 500);
+    const req = mod.get(u, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        return resolve(null);
+      }
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("error", () => resolve(null));
+      res.on("data", chunk => {
+        body += chunk;
+        if (body.length > 16384) {
+          resolve(null);
+          req.destroy();
+        }
+      });
+      res.on("end", () => {
+        try {
+          const health = JSON.parse(body);
+          const valid = typeof health.gateway === "boolean" && typeof health.ollama === "boolean" &&
+            typeof health.sd === "boolean" && Number.isFinite(health.ts);
+          resolve(valid ? { version: typeof health.studioVersion === "string" && /^[0-9A-Za-z.+-]{1,64}$/.test(health.studioVersion) ? health.studioVersion : null } : null);
+        } catch { resolve(null); }
+      });
     });
-    req.on("error", () => resolve(false));
-    req.on("timeout", () => {
-      req.destroy();
-      resolve(false);
-    });
+    const deadline = setTimeout(() => { resolve(null); req.destroy(); }, 2500);
+    req.on("close", () => clearTimeout(deadline));
+    req.on("error", () => resolve(null));
   });
+}
+
+async function ping(base) {
+  return !!(await readStudioHealth(base));
 }
 
 /**
@@ -984,7 +1008,7 @@ function scheduleRuntimeRestart(exitCode) {
         return;
       }
       console.log("♻️ Studio 런타임을 자동으로 복구합니다.");
-      const recovered = await trySpawnLocalServer();
+      const recovered = await trySpawnLocalServer(false);
       if (!recovered) scheduleRuntimeRestart("readiness-timeout");
     } catch (error) {
       console.warn("⚠️ Studio 런타임 자동 복구 실패:", String(error?.message || error).slice(0, 300));
@@ -996,8 +1020,8 @@ function scheduleRuntimeRestart(exitCode) {
 }
 
 /** 후보 중 실제로 응답하는 첫 주소 (없으면 null) */
-async function findRunningServer() {
-  for (const url of localCandidates()) {
+async function findRunningServer(candidates = localCandidates()) {
+  for (const url of candidates) {
     if (await ping(url)) {
       console.log("✅ 이미 떠 있는 서버 발견:", url);
       return url;
@@ -1007,9 +1031,27 @@ async function findRunningServer() {
 }
 
 /** 로컬 서버가 없고 이 PC에 저장소(webapp)가 있으면 직접 띄운다 */
-async function trySpawnLocalServer() {
+function trySpawnLocalServer(foreground = true) {
+  if (studioStartup) return studioStartup;
+  studioStartup = (async () => {
+    try {
+      return await startLocalServer(foreground);
+    } catch (error) {
+      if (!foreground || error.code !== "STUDIO_EARLY_EXIT" || quitting) throw error;
+      showSplash("내장 Studio가 종료되어 다시 시작합니다…");
+      return await startLocalServer(true);
+    }
+  })().finally(() => { studioStartup = null; });
+  return studioStartup;
+}
+
+async function startLocalServer(foreground) {
   const packaged = packagedStudio();
-  if (packaged) {
+  if (app.isPackaged && !packaged) {
+    throw new Error("설치 폴더에서 Studio 실행 파일을 찾을 수 없습니다. Vision Engine 설치 파일로 앱을 다시 설치하세요.");
+  }
+  let developmentChild;
+  if (packaged && !serverChild) {
     const openclawChanged = await ensurePackagedOpenclaw(packaged);
     migratePackagedDataIfEmpty(packaged);
     // Gateway 마이그레이션이 길어져도 Studio와 로딩 창은 먼저 사용할 수 있어야 한다.
@@ -1017,7 +1059,7 @@ async function trySpawnLocalServer() {
       if (!result?.ok) console.warn("⚠️ OpenClaw Gateway 백그라운드 상태:", result?.error || "준비되지 않음");
     }).catch((error) => console.warn("⚠️ OpenClaw Gateway 백그라운드 기동 실패:", String(error?.message || error)));
     console.log("⏳ 내장 Studio 런타임 기동 중…", packaged.runtime);
-    showSplash("Vision Engine Studio를 기동하고 있습니다…");
+    if (foreground) showSplash("Vision Engine Studio를 기동하고 있습니다…");
     try {
       serverChild = utilityProcess.fork(packaged.runtime, [], {
         cwd: path.dirname(packaged.runtime),
@@ -1036,10 +1078,12 @@ async function trySpawnLocalServer() {
       runtimeSpawnedAt = Date.now();
       pipeRuntimeDiagnostics(serverChild);
       serverChild.on("error", (type, location) => console.warn("⚠️ 내장 런타임 기동 실패:", type, location));
-      serverChild.on("exit", (code) => {
+      const child = serverChild;
+      child.on("exit", (code) => {
         console.warn(`⚠️ 내장 런타임 종료: code=${code}, quitting=${quitting}`);
+        if (serverChild !== child) return;
         serverChild = null;
-        if (!quitting) scheduleRuntimeRestart(code);
+        if (!studioStartup && !quitting) scheduleRuntimeRestart(code);
       });
     } catch (e) {
       console.warn("⚠️ 내장 런타임 spawn 예외:", String(e?.message ?? e));
@@ -1060,26 +1104,39 @@ async function trySpawnLocalServer() {
       stdio: "ignore",
       shell: true,
     });
-    serverChild.on("error", (e) => console.warn("⚠️ 로컬 서버 기동 실패:", String(e?.message ?? e)));
+    developmentChild = serverChild;
+    developmentChild.once("close", () => {
+      if (serverChild === developmentChild) serverChild = null;
+    });
+    developmentChild.on("error", (e) => console.warn("⚠️ 로컬 서버 기동 실패:", String(e?.message ?? e)));
   } catch (e) {
     console.warn("⚠️ 로컬 서버 spawn 예외:", String(e?.message ?? e));
     return false;
   }
+  const startupChild = serverChild;
   const t0 = Date.now();
   let lastSplashUpdate = t0;
   while (Date.now() - t0 < 90_000) {
     await new Promise((r) => setTimeout(r, 1200));
-    if (Date.now() - lastSplashUpdate >= 7_000) {
+    if (foreground && Date.now() - lastSplashUpdate >= 7_000) {
       const elapsed = Math.max(1, Math.round((Date.now() - t0) / 1000));
       showSplash(`Vision Engine Studio를 준비하고 있습니다… (${elapsed}초)`);
       lastSplashUpdate = Date.now();
     }
-    // 우리가 띄운 서버도 tailnet 모드면 127.0.0.1에 안 붙는다 — 후보 전체를 본다
-    const found = await findRunningServer();
+    // 내장 서버는 127.0.0.1에 바인딩한다. 시작 시점에 따라 localhost로 바뀌면 저장된 화면 설정이 분리된다.
+    const found = await findRunningServer(packaged ? [LOCAL_URL] : localCandidates());
     if (found) {
       spawnedTarget = found;
       runtimeRestartAttempts = 0;
       return true;
+    }
+    if (developmentChild && serverChild !== developmentChild) {
+      throw new Error("개발 서버가 준비되기 전에 종료됐습니다. 프로젝트의 webapp 폴더에서 npm run dev 실행 결과를 확인하세요.");
+    }
+    if (packaged && serverChild !== startupChild) {
+      const error = new Error("내장 Studio가 준비되기 전에 종료됐습니다. 설정에서 저장을 눌러 다시 시작하세요.");
+      error.code = "STUDIO_EARLY_EXIT";
+      throw error;
     }
   }
   return false;
@@ -1102,7 +1159,9 @@ async function resolveTarget() {
 
 function openSettings(message = "") {
   if (!win) return;
-  void win.loadFile(path.join(__dirname, "settings.html"), { query: message ? { msg: message } : undefined })
+  const target = new URL(SETTINGS_URL);
+  if (message) target.searchParams.set("msg", message);
+  void win.loadURL(target.href)
     .then(() => revealMainWindow())
     .catch((error) => console.error("❌ 설정 화면 로드 실패:", String(error?.message || error)));
 }
@@ -1183,14 +1242,25 @@ function revealMainWindow() {
   win.focus();
 }
 
+let connectionAttempt = 0;
 async function connect() {
-  const target = await resolveTarget();
+  const attemptId = ++connectionAttempt;
+  const window = win;
+  const active = () => attemptId === connectionAttempt && win === window && window && !window.isDestroyed();
+  let target;
+  try {
+    target = await resolveTarget();
+  } catch (error) {
+    if (active()) openSettings(error.message);
+    return;
+  }
+  if (!active()) return;
   if (!target) {
     const cfg = loadConfig();
     openSettings(
       cfg.serverUrl
-        ? `설정된 서버(${cfg.serverUrl})에 연결할 수 없습니다 — 서버 PC에서 VisionEngine-Start.bat이 켜져 있는지, Tailscale이 연결됐는지 확인하세요.`
-        : "서버를 찾지 못했습니다 — 서버 PC의 주소를 입력하세요."
+        ? `저장한 주소(${cfg.serverUrl})에서 Studio를 확인하지 못했습니다. 다른 PC의 서버를 쓰려면 해당 PC의 주소와 포트를 확인하세요.`
+        : "이 PC의 Studio를 시작하지 못했습니다. 실행 중인 서버와 포트를 확인한 뒤 다시 시도하세요."
     );
     return;
   }
@@ -1198,14 +1268,38 @@ async function connect() {
   console.log("✅ 접속:", target);
   // 일시 오류(캐시 손상·서버 재시작 직후 등)로 빈 창이 뜨지 않게 — 재시도 후 실패 시 설정 화면 안내
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (!active()) return;
+    let timer;
     try {
-      await win.loadURL(target);
+      const loaded = await Promise.race([
+        window.loadURL(target).then(() => true),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 20_000); }),
+      ]);
+      if (!active()) return;
+      if (!loaded) {
+        window.webContents.stop();
+        openSettings("서버 상태는 확인했지만 Studio 화면이 20초 안에 열리지 않았습니다. 연결 주소를 확인하고 저장해 다시 여세요.");
+        return;
+      }
       revealMainWindow();
       return;
     } catch (e) {
+      if (!active()) return;
       console.warn(`⚠️ 로드 실패 (${attempt}/3):`, String(e?.message ?? e).slice(0, 80));
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 1500 * attempt));
-    }
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+        if (!active()) return;
+        // 시작 탐색이 새로고침으로 교체된 경우 이미 열린 Studio를 다시 덮어쓰지 않는다.
+        if ((e.code === "ERR_ABORTED" || e.errno === -3) &&
+            window.webContents.getURL() === new URL(target).href) {
+          const mounted = await window.webContents.executeJavaScript(
+            "Boolean(document.getElementById('root')?.childElementCount)"
+          ).catch(() => false);
+          if (!active()) return;
+          if (mounted) { revealMainWindow(); return; }
+        }
+      }
+    } finally { clearTimeout(timer); }
   }
   openSettings(`서버(${target})는 살아있지만 화면을 불러오지 못했습니다 — 잠시 후 저장을 다시 누르거나 앱을 재시작해 보세요.`);
 }
@@ -1357,9 +1451,7 @@ function trustedIpcSender(event, allowSettings = false) {
   const raw = String(event?.senderFrame?.url || event?.sender?.getURL?.() || "");
   try {
     const parsed = new URL(raw);
-    if (allowSettings && parsed.protocol === "file:") {
-      return path.resolve(fileURLToPath(parsed)) === path.resolve(__dirname, "settings.html");
-    }
+    if (allowSettings && parsed.href.split("?")[0] === SETTINGS_URL) return event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame;
     return (parsed.protocol === "http:" || parsed.protocol === "https:")
       && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1")
       && sameOrigin(raw);
@@ -1375,6 +1467,39 @@ function handleTrusted(channel, handler, { allowSettings = false } = {}) {
 
 /* 설정 화면 및 로컬 Studio 전용 IPC */
 handleTrusted("ve:getConfig", () => loadConfig(), { allowSettings: true });
+let replayRoot, openingReplay = false;
+handleTrusted("ve:openReplay", async event => {
+  if (openingReplay || event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame)
+    throw new Error("앱 본창에서 다시 시도해 주세요.");
+  openingReplay = true;
+  try {
+    let root = replayRoot ?? path.resolve(path.dirname(process.execPath), "../../preview-kit/VisionEngineArtRetouchLab");
+    if (!fs.existsSync(root)) {
+      const choice = await dialog.showOpenDialog(win, {
+        title: "비교용 VisionEngineArtRetouchLab 폴더 선택", properties: ["openDirectory"]
+      });
+      if (choice.canceled) return null;
+      root = choice.filePaths[0];
+    }
+    const exe = await require("./replay.cjs").verify(root);
+    const profile = path.join(app.getPath("userData"), "replay");
+    fs.mkdirSync(profile, {recursive:true});
+    const child = spawn(exe, ["-veReplay","-screen-fullscreen","0","-screen-width","1280",
+      "-screen-height","720","-emberProfile",profile,"-logFile",path.join(profile,"replay-"+Date.now()+".log")],
+      {cwd:path.dirname(exe), detached:true, stdio:"ignore"});
+    await new Promise((resolve,reject)=>{child.once("error",reject);child.once("spawn",resolve);});
+    child.unref();
+    replayRoot = root;
+    return root;
+  } catch {
+    replayRoot = undefined;
+    throw new Error("비교용 게임 파일을 확인할 수 없습니다. 팀에서 제공한 원본 샌드박스를 복구해 주세요.");
+  } finally { openingReplay = false; }
+});
+handleTrusted("ve:connectionInfo", async (_event, url) => {
+  const health = await readStudioHealth(url || LOCAL_URL);
+  return { connected: !!health, appVersion: app.getVersion(), studioVersion: health?.version ?? null };
+}, { allowSettings: true });
 handleTrusted("ve:test", async (_event, url) => await ping(url), { allowSettings: true });
 handleTrusted("ve:save", async (_event, url) => {
   const cfg = loadConfig();
@@ -1390,6 +1515,21 @@ handleTrusted("ve:chooseDirectory", async (_event, title) => {
     properties: ["openDirectory", "createDirectory"],
   });
   return result.canceled ? "" : (result.filePaths[0] || "");
+});
+handleTrusted("ve:hashSelectedInstaller", async (_event, selectedPath) => {
+  if (typeof selectedPath !== "string" || !path.isAbsolute(selectedPath) || path.extname(selectedPath).toLowerCase() !== ".exe")
+    throw new Error("Windows 설치 파일을 선택하세요.");
+  const file = await fs.promises.open(selectedPath, "r");
+  try {
+    const before = await file.stat({ bigint: true });
+    if (!before.isFile()) throw new Error("일반 설치 파일을 선택하세요.");
+    const hash = require("node:crypto").createHash("sha256");
+    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    const after = await file.stat({ bigint: true });
+    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs)
+      throw new Error("검사 중 파일이 변경됐습니다. 다시 선택하세요.");
+    return { bytes: Number(after.size), sha256: hash.digest("hex") };
+  } finally { await file.close(); }
 });
 handleTrusted("ve:codexLogin", async () => {
   const cli = findCodexNativeExecutable();
@@ -1489,6 +1629,13 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     initDiagnostics();
+    protocol.handle("ve-desktop", request => {
+      if (request.method !== "GET" || request.url.split("?")[0] !== SETTINGS_URL)
+        return new Response(null, { status: 404 });
+      return new Response(fs.readFileSync(path.join(__dirname, "settings.html")), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" }
+      });
+    });
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     Menu.setApplicationMenu(null);

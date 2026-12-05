@@ -1,13 +1,107 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AGENT_MAP } from "../lib/agents";
-import { downloadReport, reportKind } from "../lib/reports";
+import { reportMatches, parseReportReference, downloadReport, reportKind, listReports, type ReportInfo } from "../lib/reports";
+import { openAssetResult, validAssetTarget } from "../lib/asset-activity";
 import { artFileUrl } from "../lib/art";
+import { AssetArchive } from "./AssetArchive";
 import { uiAlert, uiConfirm, uiPrompt } from "../lib/dialog";
 import { getNotionStatus, publishNotion, setupNotion, type NotionStatus } from "../lib/notionSync";
 import { useVE } from "../store";
 import { Markdown } from "./Markdown";
 import { NotionStudio } from "./NotionStudio";
 import { ReportVerifyFlow } from "./ReportVerifyFlow";
+import { PlaytestReports } from "./PlaytestReports";
+import { SteamReleasePanel } from "./SteamReleasePanel";
+import { MobileReleasePanel } from "./MobileReleasePanel";
+import { MOBILE_STORES, type MobileStore } from "../../shared/mobile-release";
+import { inspectOfficeModel } from "../../shared/office-model-evidence.mjs";
+
+function ReportReference({project, ts}: {project: string; ts: number}) {
+  const [notice, setNotice] = useState("");
+  const reference = `프로젝트 ${project} · 보고서 ${ts}`;
+  async function copy() {
+    try { await navigator.clipboard.writeText(reference); setNotice("복사했습니다."); }
+    catch { setNotice("표시된 참조를 선택해 복사하세요."); }
+  }
+  return <div><code className="select-all break-all">{reference}</code>{" "}
+    <button type="button" className="btn tiny" onClick={()=>void copy()}>보고서 참조 복사</button>{" "}
+    <span role="status">{notice}</span></div>;
+}
+
+function ReportAssetRevision({project, id, revision}: {project: string; id: string; revision: number}) {
+  const [attempt, setAttempt] = useState(0);
+  const [current, setCurrent] = useState<number | "loading" | "error">("loading");
+  useEffect(() => {
+    const controller = new AbortController();
+    async function check() {
+      try {
+        const query = new URLSearchParams({project, id, view: "revision"});
+        const response = await fetch("/api/asset-pipeline?" + query, {signal: controller.signal, cache: "no-store"});
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (!Number.isSafeInteger(result.revision) || result.revision < 1) throw new Error();
+        if (!controller.signal.aborted) setCurrent(result.revision);
+      } catch {
+        if (!controller.signal.aborted) setCurrent("error");
+      }
+    }
+    void check();
+    return () => controller.abort();
+  }, [project, id, attempt]);
+  return <div>
+    <p role="status">보고서 작성 당시 대장 개정 {revision} · {current === "loading" ? "현재 대장 확인 중…" :
+      current === "error" ? "현재 대장 개정을 확인하지 못했습니다." :
+      current === revision ? "조회한 대장과 개정이 같습니다." : `조회한 대장은 개정 ${current}입니다.`}</p>
+    <button type="button" className="btn small" disabled={current === "loading"} onClick={() => {
+      setCurrent("loading"); setAttempt(value => value + 1);
+    }}>현재 개정 다시 확인</button>
+  </div>;
+}
+
+function OfficeModelDownload() {
+  const [open,setOpen] = useState(false);
+  const [status,setStatus] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    async function checkSource() {
+      try {
+        const options = {signal: controller.signal, cache: "no-cache" as const};
+        const [record, model] = await Promise.all([
+          fetch("/office-village/memorial-source.json", options),
+          fetch("/office-village/memorial.glb", options),
+        ]);
+        if (!record.ok || !model.ok) throw new Error();
+        const [source, bytes] = await Promise.all([record.json(), model.arrayBuffer()]);
+        const hash = await crypto.subtle.digest("SHA-256", bytes);
+        const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+        if (controller.signal.aborted) return;
+        const evidence = inspectOfficeModel(source, hex);
+        if (!evidence.fileMatches) {
+          setStatus("모델 파일과 출처 기록이 일치하지 않습니다. 이 파일의 상업 이용 근거를 확인할 수 없습니다.");
+        } else if (evidence.commercialUseConfirmed) {
+          setStatus("파일 일치 · 출처 기록에 등록된 상업 이용 근거 · " + evidence.rightsEvidence);
+        } else {
+          setStatus("파일 일치 · 상업 이용 미확인. 게임에 포함하기 전에 생성 계정의 사용권 증빙을 확인하세요.");
+        }
+      } catch {
+        if (!controller.signal.aborted) setStatus("모델과 출처 기록을 확인하지 못했습니다. 항목을 닫았다 다시 열어 재확인하세요.");
+      }
+    }
+    void checkSource();
+    return () => controller.abort();
+  }, [open]);
+  return <details className="knowledge-form" onToggle={event=>{
+    setOpen(event.currentTarget.open);
+    setStatus("모델 파일과 출처 기록을 대조하고 있습니다.");
+  }}>
+    <summary>사무실 공용 모델 · 길드 기념비</summary>
+    <p>3D 사무실에 배치한 Meshy 모델을 내려받아 리터치할 수 있습니다.</p>
+    <p role="status">{status}</p>
+    <a className="btn small" href="/office-village/memorial.glb" download="memorial.glb">기념비 원본 GLB 다운로드</a>{" "}
+    <a className="btn small" href="/office-village/memorial-source.json" download="memorial-source.json">출처 기록 다운로드</a>
+  </details>;
+}
 
 /**
  * 전체화면 문서 뷰어 — GDD·보고서·아트 보관함을 큰 화면에서 본다.
@@ -18,21 +112,30 @@ import { ReportVerifyFlow } from "./ReportVerifyFlow";
  */
 export function DocViewer() {
   const {
-    docViewer: tab,
+    docViewer: tab, restoredArtProject,
     openDocViewer,
     closeDocViewer,
     gdd,
     reports,
+    reportListStatus,
+    loadReports,
     reportPreview,
     openReport,
     artImages,
     activeProject,
+    projects,
+    setActiveProject,
     setArtStudioOpen,
     removeArt,
     attachArtToGdd,
     publishNotionStyled,
   } = useVE();
+  const reference = reportPreview?.agent === "art" ? reportPreview.assetReview : undefined;
+  const assetTarget = { project: activeProject, id: reference?.id };
+  const comparison = reportPreview?.agent === "art" ? reportPreview.assetComparison : undefined;
+  const reportAsset = reference ?? comparison;
   const [attached, setAttached] = useState<number[]>([]);
+  const [releaseStore, setReleaseStore] = useState<"steam" | MobileStore>("steam");
   // 노션 발행 — 아키비스트(📚)가 GDD·보고서를 오너 노션에 레퍼런스 디자인으로 발행
   const [notion, setNotion] = useState<NotionStatus | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -40,8 +143,50 @@ export function DocViewer() {
   const [notionStudio, setNotionStudio] = useState(false);
   // 보고서함 필터 — 명세서(아트·개발·규칙)와 회의록을 따로 본다
   const [repFilter, setRepFilter] = useState<"all" | "spec" | "minutes">("all");
+  const [reportSearch, setReportSearch] = useState("");
+  const [searchBody, setSearchBody] = useState(false);
+  const [bodyRetry, setBodyRetry] = useState(0);
+  const searchedReference = parseReportReference(reportSearch);
+  const showReport = !searchedReference || (searchedReference.project === activeProject && searchedReference.number === String(reportPreview?.ts));
+  const bodyQuery = tab === "reports" && searchBody && !searchedReference ? reportSearch.trim() : "";
+  const [bodyResult, setBodyResult] = useState<{project:string; query:string; rows:ReportInfo[] | null} | null>(null);
   useEffect(() => {
-    if (tab) void getNotionStatus().then(setNotion).catch(() => setNotion(null));
+    setBodyResult(null);
+    if (!bodyQuery || !activeProject) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      let rows:ReportInfo[] | null = null;
+      try { rows = await listReports(activeProject, bodyQuery, controller.signal); } catch {}
+      if (!controller.signal.aborted) setBodyResult({project:activeProject, query:bodyQuery, rows});
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [bodyQuery, activeProject, reports, bodyRetry]);
+  const match = bodyResult?.project === activeProject && bodyResult.query === bodyQuery ? bodyResult : null;
+  type Selection = {project: string; ts: number; title: string; failed: boolean};
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const selectionRequest = useRef(0);
+  useEffect(() => () => { selectionRequest.current++; }, []);
+  const pendingReport = selection?.project === activeProject && !reportPreview ? selection : null;
+  async function selectReport(ts: number, title: string, project = activeProject) {
+    const request = ++selectionRequest.current;
+    const attempt = {project, ts, title, failed: false};
+    useVE.getState().closeReportPreview();
+    setSelection(attempt);
+    try {
+      if (activeProject !== project) {
+        await setActiveProject(project);
+        if (request !== selectionRequest.current || useVE.getState().activeProject !== project || useVE.getState().docViewer !== "reports") return;
+      }
+      await openReport(ts);
+      setSelection(current => current === attempt ? null : current);
+    } catch {
+      setSelection(current => current === attempt ? {...attempt, failed: true} : current);
+    }
+  }
+  const visibleReports = (bodyQuery ? match?.rows ?? [] : reports).filter(report =>
+    (searchedReference || repFilter === "all" || reportKind(report) === repFilter) && (bodyQuery || reportMatches(report, reportSearch, AGENT_MAP[report.agent]?.name, activeProject)));
+  useEffect(() => {
+    if (tab === "gdd" || tab === "reports") void getNotionStatus().then(setNotion).catch(() => setNotion(null));
   }, [tab]);
 
   const onNotionSetup = async () => {
@@ -133,6 +278,8 @@ export function DocViewer() {
             <button className={`doc-tab ${tab === "reports" ? "on" : ""}`} onClick={() => openDocViewer("reports")}>
               📋 보고서함 {reports.length > 0 ? `(${reports.length})` : ""}
             </button>
+            <button className={`doc-tab ${tab === "playtests" ? "on" : ""}`} onClick={() => openDocViewer("playtests")}>플레이테스트</button>
+            <button className={`doc-tab ${tab === "steam" ? "on" : ""}`} onClick={() => openDocViewer("steam")}>출시 보좌</button>
             <button className={`doc-tab ${tab === "art" ? "on" : ""}`} onClick={() => openDocViewer("art")}>
               🖼️ 아트 보관함 {artImages.length > 0 ? `(${artImages.length})` : ""}
             </button>
@@ -160,7 +307,7 @@ export function DocViewer() {
               ✏️ 노션 편집실
             </button>
           )}
-          {tab === "reports" && reportPreview && (
+          {tab === "reports" && reportPreview && showReport && (
             <button className="btn small" onClick={() => downloadReport(reportPreview)}>
               ⬇️ .md 다운로드
             </button>
@@ -197,6 +344,9 @@ export function DocViewer() {
         {tab === "reports" && (
           <div className="doc-split">
             <div className="doc-list">
+              <label>보고서 검색<input className="onb-key" type="search" value={reportSearch}
+                placeholder={searchBody ? "본문에 포함된 단어" : "제목, 보고서 번호, 에셋 ID, 버전 또는 작성 담당자"} onChange={event => setReportSearch(event.target.value)} /></label>
+              <label><input type="checkbox" checked={searchBody} onChange={event=>setSearchBody(event.target.checked)} />본문에서 검색</label>
               <div style={{ display: "flex", gap: 4, padding: "6px 8px" }}>
                 <button className={`btn tiny ${repFilter === "all" ? "primary" : ""}`} onClick={() => setRepFilter("all")}>
                   전체 ({reports.length})
@@ -216,23 +366,37 @@ export function DocViewer() {
                   📋 회의록 ({reports.filter((r) => reportKind(r) === "minutes").length})
                 </button>
               </div>
-              {reports.length === 0 && (
+              {reportListStatus === "error" && <div role="status">
+                <p>보고서 목록을 불러오지 못했습니다.{reports.length > 0 && " 마지막으로 확인한 목록을 표시합니다."}</p>
+                <button className="btn small" onClick={() => void loadReports()}>보고서 목록 다시 불러오기</button>
+              </div>}
+              {reports.length === 0 && reportListStatus === "loading" && <p role="status">보고서 목록을 불러오는 중…</p>}
+              {reports.length === 0 && reportListStatus === "ready" && (
                 <div className="dim" style={{ padding: 12 }}>
                   아직 보고서가 없습니다.
                   <br />
                   에이전트 1:1 대화의 <b>📋 보고서</b> 버튼으로 요청해 보세요.
                 </div>
               )}
-              {(repFilter === "all" ? reports : reports.filter((r) => reportKind(r) === repFilter)).map((r) => {
+              {searchedReference && searchedReference.project !== activeProject ? <div role="status"><p>이 보고서는 다른 프로젝트에 있습니다. 프로젝트 ID · {searchedReference.project}</p>
+                {projects.some(project=>project.id===searchedReference.project)
+                  ? <button className="btn small" onClick={()=>void selectReport(Number(searchedReference.number), "보고서 " + searchedReference.number, searchedReference.project)}>해당 프로젝트로 전환해 보고서 열기</button>
+                  : <p>현재 작업 프로젝트 목록에서 이 ID를 찾을 수 없습니다.</p>}</div>
+                : bodyQuery && !match ? <p role="status">보고서 본문을 검색하는 중…</p>
+                : bodyQuery && match?.rows === null ? <p role="status">본문 검색에 실패했습니다. <button className="btn tiny" onClick={()=>setBodyRetry(value=>value+1)}>다시 시도</button></p>
+                : reports.length > 0 && !visibleReports.length && <p role="status">검색어나 분류에 맞는 보고서가 없습니다.</p>}
+              {visibleReports.map((r) => {
                 const a = AGENT_MAP[r.agent];
+                const ref = r.assetReview ?? r.assetComparison;
                 return (
                   <button
                     key={r.ts}
-                    className={`doc-list-item ${reportPreview?.ts === r.ts ? "active" : ""}`}
-                    onClick={() => void openReport(r.ts)}
+                    className={`doc-list-item ${(reportPreview?.ts ?? pendingReport?.ts) === r.ts ? "active" : ""}`}
+                    onClick={() => void selectReport(r.ts, r.title)}
                   >
                     <span className="doc-item-title">
                       {a?.emoji ?? "📋"} {r.title}
+                      {ref && <small className="dim"> · {ref.id} · 대장 v{ref.revision}</small>}
                     </span>
                     <span className="dim">
                       {a?.name ?? r.agent} ·{" "}
@@ -245,15 +409,40 @@ export function DocViewer() {
                       })}{" "}
                       · {(r.size / 1000).toFixed(1)}천자
                     </span>
+                    {bodyQuery && r.excerpt && <span className="text-sm break-words">{r.excerpt}</span>}
                   </button>
                 );
               })}
             </div>
             <div className="doc-body">
-              {reportPreview ? (
+              {reportPreview && showReport ? (
                 <div className="doc-readable">
+                  <ReportReference key={JSON.stringify([activeProject, reportPreview.ts])} project={activeProject} ts={reportPreview.ts}/>
+                  {reportAsset && validAssetTarget({project: activeProject, id: reportAsset.id}) &&
+                    Number.isSafeInteger(reportAsset.revision) && reportAsset.revision > 0 &&
+                    <ReportAssetRevision key={JSON.stringify([activeProject, reportAsset.id, reportPreview.ts])}
+                      project={activeProject} id={reportAsset.id} revision={reportAsset.revision} />}
+                  {comparison && ([["측정한 수정 전 시안 열기", comparison.beforeId], ["측정한 수정 후 시안 열기", comparison.afterId]] as const).map(([label, imageVersion]) => {
+                    const target = { project: activeProject, id: comparison.id, imageVersion };
+                    return imageVersion && validAssetTarget(target) && <button type="button" key={label} className="btn small"
+                      onClick={() => openAssetResult(target.project, target.id, { imageVersion })}>{label}</button>;
+                  })}
+                  {reference && Number.isSafeInteger(reference.revision) && reference.revision > 0 && validAssetTarget(assetTarget) && (
+                    <div>
+                      <p>본문의 승인 상태는 보고서를 저장한 시점의 기록입니다.</p>
+                      {reference.approvedCandidateId && validAssetTarget({ ...assetTarget, imageVersion: reference.approvedCandidateId }) && (
+                        <button type="button" className="btn small" onClick={() => openAssetResult(assetTarget.project, assetTarget.id, { imageVersion: reference.approvedCandidateId! })}>보고서 작성 당시 승인 시안 열기</button>
+                      )}{" "}
+                      <button type="button" className="btn small" onClick={() => openAssetResult(assetTarget.project, assetTarget.id)}>현재 에셋 대장 열기</button>
+                    </div>
+                  )}
                   <ReportVerifyFlow ts={reportPreview.ts} agentId={reportPreview.agent} />
                   <Markdown text={reportPreview.markdown} />
+                </div>
+              ) : pendingReport ? (
+                <div role="status">
+                  <p>{pendingReport.title} · {pendingReport.failed ? "본문을 불러오지 못했습니다." : "본문을 불러오는 중…"}</p>
+                  {pendingReport.failed && <button className="btn small" onClick={() => void selectReport(pendingReport.ts, pendingReport.title)}>보고서 본문 다시 불러오기</button>}
                 </div>
               ) : (
                 <div className="empty-hint">왼쪽 목록에서 보고서를 선택하세요.</div>
@@ -262,8 +451,20 @@ export function DocViewer() {
           </div>
         )}
 
+        {tab === "playtests" && <PlaytestReports key={activeProject} project={activeProject} />}
+        {tab === "steam" && <>
+          <nav className="doc-head" aria-label="출시 대상">
+            {(["steam", "play", "ios"] as const).map(store => <button key={store} className={`btn small ${releaseStore === store ? "primary" : ""}`}
+              aria-pressed={releaseStore === store} onClick={() => setReleaseStore(store)}>{store === "steam" ? "Steam · Windows" : MOBILE_STORES[store]}</button>)}
+          </nav>
+          {releaseStore === "steam" ? <SteamReleasePanel key={activeProject} project={activeProject} onOpenPlaytests={() => openDocViewer("playtests")} />
+            : <MobileReleasePanel key={activeProject + releaseStore} project={activeProject} store={releaseStore} />}
+        </>}
+
         {tab === "art" && (
           <div className="doc-body art-archive">
+            <AssetArchive key={JSON.stringify([activeProject,restoredArtProject])} initialRestoredOnly={activeProject === restoredArtProject} project={activeProject} projects={projects} />
+            <OfficeModelDownload />
             {artImages.length === 0 ? (
               <div className="empty-hint">
                 아직 보관된 컨셉 아트가 없습니다.

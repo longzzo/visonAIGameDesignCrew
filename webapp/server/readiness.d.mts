@@ -1,3 +1,4 @@
+export const studioVersion: string;
 export function readinessApiPlugin(): any;
 export function resolveCodexWorkdir(): { dir: string; exists: boolean; writable: boolean; configured: boolean };
 export function setCodexWorkdir(dir: string): { dir: string; exists: boolean; writable: boolean; configured: boolean };

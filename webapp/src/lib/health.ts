@@ -2,6 +2,8 @@
 
 export interface SystemHealth {
   gateway: boolean;
+  aiRuntime?: "subscription" | "openclaw";
+  aiReady?: boolean;
   ollama: boolean;
   sd: boolean;
   vault: boolean;

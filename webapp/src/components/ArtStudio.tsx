@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { artFileUrl } from "../lib/art";
 import { uiConfirm } from "../lib/dialog";
 import { useVE } from "../store";
+import { AssetPipelinePanel } from "./AssetPipelinePanel";
 
 /**
  * 아트 스튜디오 — 아트 인턴(로컬 Stable Diffusion) 작업실.
  * 오너 요청 → 아트 디렉터가 확정 아트 방향에 맞는 SD 프롬프트 작성 → 인턴이 생성.
  */
-export function ArtStudio({ onClose }: { onClose: () => void }) {
+export function ArtStudio({ onClose,target }: { onClose: () => void;target?:{project:string;id:string;request:number;commentVersion?:string;meshVersion?:string;imageVersion?:string}|null }) {
   const {
     activeProject,
     artStatus,
@@ -24,6 +25,8 @@ export function ArtStudio({ onClose }: { onClose: () => void }) {
   const [attached, setAttached] = useState<number[]>([]);
   const [request, setRequest] = useState("");
   const [showGuide, setShowGuide] = useState(false);
+  const [pipeline, setPipeline] = useState(!!target);
+  useEffect(()=>{if(target?.project===activeProject)setPipeline(true);},[target,activeProject]);
 
   useEffect(() => {
     void checkArtStatus();
@@ -60,6 +63,8 @@ export function ArtStudio({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
+        <div className="art-provider-bar"><button className={`btn ${pipeline ? "" : "primary"}`} onClick={() => setPipeline(false)}>컨셉 생성·갤러리</button><button className={`btn ${pipeline ? "primary" : ""}`} onClick={() => setPipeline(true)}>에셋 명세·시안 검토</button></div>
+        {pipeline ? <AssetPipelinePanel key={`${activeProject}/${target?.request||0}`} imageVersion={target?.project===activeProject?target.imageVersion:undefined} meshVersion={target?.project===activeProject?target.meshVersion:undefined} commentVersion={target?.project===activeProject?target.commentVersion:undefined} initialId={target?.project===activeProject?target.id:undefined} project={activeProject} gallery={artImages} /> : <>
         {/* 제공자 라우팅 선택 — 규제 소지 있는 아트는 로컬이 안전 */}
         <div className="art-provider-bar">
           <span className="dim">생성 위치</span>
@@ -183,6 +188,7 @@ export function ArtStudio({ onClose }: { onClose: () => void }) {
             </figure>
           ))}
         </div>
+        </>}
       </div>
     </div>
   );

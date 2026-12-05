@@ -31,6 +31,7 @@ export function subscriptionEnvironment(kind, source = process.env) {
         /^ANTHROPIC_(?:VERTEX|FOUNDRY|BEDROCK)_/i,
       ]
     : [
+        /^CODEX_API_KEY$/i,
         /^OPENAI_(?:API_KEY|BASE_URL|API_BASE|ORGANIZATION|ORG_ID|PROJECT_ID)$/i,
         /^AZURE_OPENAI_/i,
       ];
@@ -212,7 +213,7 @@ export async function withSubscriptionSlot(work) {
 }
 
 /** Claude Code를 읽기 전용·무도구 모드로 실행한다. */
-export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allowReadTools = false }) {
+export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allowReadTools = false, model = "", images = [] }) {
   const status = await checkClaudeSubscription();
   if (!status.subscription) throw new Error(status.detail);
   const executable = findClaudeExecutable();
@@ -225,6 +226,16 @@ export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allow
     "--tools", allowReadTools ? "Read,Glob,Grep" : "",
     "--no-session-persistence",
   ];
+  if (model) args.push("--model", model);
+  if (images.length) args.push("--input-format", "stream-json");
+  const text = String(prompt || "");
+  const input = images.length ? JSON.stringify({
+    type: "user", session_id: "", parent_tool_use_id: null,
+    message: { role: "user", content: [
+      ...images.map(({ mime, data }) => ({ type: "image", source: { type: "base64", media_type: mime, data } })),
+      { type: "text", text },
+    ] },
+  }) + "\n" : text;
   const timeoutMs = Math.max(30_000, Number(process.env.VE_CLAUDE_TIMEOUT_MS || 420_000));
   return await new Promise((resolve, reject) => {
     let child;
@@ -232,6 +243,9 @@ export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allow
     let stderr = "";
     let final = "";
     let resultError = "";
+    let actualModel = null;
+    let completed = false;
+    let usage = null;
     let settled = false;
     const finish = (error, value) => {
       if (settled) return;
@@ -249,6 +263,7 @@ export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allow
       let event;
       try { event = JSON.parse(line); } catch { return; }
       if (event?.type === "assistant") {
+        if (typeof event.message?.model === "string") actualModel = event.message.model;
         for (const block of event?.message?.content || []) {
           if (block?.type === "text" && String(block.text || "").trim()) {
             final = String(block.text).trim();
@@ -258,6 +273,8 @@ export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allow
           }
         }
       } else if (event?.type === "result") {
+        completed = !event.is_error && event.subtype === "success";
+        usage = event.usage || null;
         if (String(event.result || "").trim()) final = String(event.result).trim();
         if (event.is_error) resultError = String(event.result || event.error || "Claude 실행 실패");
       }
@@ -287,17 +304,26 @@ export async function runClaudeSubscription({ prompt, cwd, onStep, signal, allow
     child.once("close", (code) => {
       emitLine(buffer);
       const errorText = redacted(resultError || stderr);
-      if (code !== 0 || resultError) {
-        finish(new Error(errorText || `Claude Code 종료 코드 ${code}`));
+      if (code !== 0 || resultError || !completed || !final.trim()) {
+        finish(new Error(errorText || `Claude 완료 응답 없음 (종료 코드 ${code})`));
         return;
       }
-      finish(null, { ok: true, final: final || "Claude가 최종 본문을 반환하지 않았습니다.", empty: !final });
+      finish(null, {
+        ok: true,
+        final: final || "Claude가 최종 본문을 반환하지 않았습니다.",
+        empty: !final,
+        model: model || "CLI 기본값",
+        actualModel,
+        usage,
+      });
     });
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* noop */ }
       finish(new Error("Claude 구독 작업 시간이 초과되었습니다."));
     }, timeoutMs);
     signal?.addEventListener("abort", abort, { once: true });
-    child.stdin.end(String(prompt || ""), "utf-8");
+    if (signal?.aborted) { abort(); return; }
+    child.stdin.on("error", () => {});
+    child.stdin.end(input, "utf-8");
   });
 }

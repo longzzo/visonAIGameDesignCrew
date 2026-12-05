@@ -1,13 +1,15 @@
+import { openSubscriptionLogin } from "../lib/allocation";
+import setupPromptUrl from "../../../AI_SETUP_PROMPT.txt?url";
 import { useEffect, useRef, useState } from "react";
-import { registerModelKey, getModelsInfo } from "../lib/models";
-import { downloadBackup, getBackupStatus, restoreBackup, type BackupStatus } from "../lib/backup";
+import { registerModelKey, getModelsInfo, saveSubscriptionSettings } from "../lib/models";
+import { downloadBackup, getBackupStatus, restoreBackup, type BackupStatus, type RestoreReceipt } from "../lib/backup";
 import { uiConfirm } from "../lib/dialog";
+import { ReleaseEvidenceViewer } from "./ReleaseEvidenceViewer";
 import { UserKeyCenter } from "./UserKeyCenter";
+import { useVE } from "../store";
 
 /**
- * 첫 실행 온보딩 — 두 갈래로 나눈다:
- *   · 접속 버전: 이미 세팅된 서버(예: 다른 PC/노트북)를 쓴다. 키는 서버에 있으니 바로 시작.
- *   · 커스텀 버전: 내가 직접 모델을 고르고 키를 넣는다. 로컬(Ollama) 우선 권장.
+ * 첫 실행은 구독 로그인을 기본 추천한다. 로컬·API·원격 서버 연결은 선택 기능이다.
  * localStorage "ve-onboarded"로 한 번만 뜬다.
  */
 const DONE_KEY = "ve-onboarded";
@@ -37,6 +39,7 @@ type Readiness = {
   aiRuntime: "subscription" | "openclaw";
   data: { projects: number; root?: string; migration?: { source?: string } | null };
   desktop: boolean;
+  studioVersion?: string;
 };
 type UpdateState = {
   status: string;
@@ -64,6 +67,8 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
   const [ready, setReady] = useState<Readiness | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [backup, setBackup] = useState<BackupStatus | null>(null);
+  const [restoredProjects, setRestoredProjects] = useState<RestoreReceipt["imported"]>([]);
+  const projects = useVE(state => state.projects);
   const [secretProtection, setSecretProtection] = useState<SecretProtectionState | null>(null);
   const [secretAuditBusy, setSecretAuditBusy] = useState(false);
   const backupInput = useRef<HTMLInputElement>(null);
@@ -156,31 +161,29 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
     finally { setBusy(false); }
   };
 
-  const loginCodex = async () => {
-    setMsg("");
-    const desktop = (window as any).veDesktop;
-    if (!desktop?.codexLogin) { setMsg("⚠️ PC 앱에서 실행하세요. 터미널에서는 `codex login`을 사용할 수 있습니다."); return; }
-    const result = await desktop.codexLogin();
-    setMsg(result?.ok ? "ChatGPT 구독 로그인 창을 열었습니다. 완료 후 ‘다시 확인’을 누르세요." : `⚠️ ${result?.error || "로그인 창을 열지 못했습니다."}`);
-  };
-
-  const loginClaude = async () => {
-    setMsg("");
-    const desktop = (window as any).veDesktop;
-    if (!desktop?.claudeLogin) { setMsg("⚠️ PC 앱에서 실행하세요. 터미널에서는 `claude auth login --claudeai`를 사용할 수 있습니다."); return; }
-    const result = await desktop.claudeLogin();
-    setMsg(result?.ok
-      ? "Claude Pro/Max 구독 로그인 창을 열었습니다. 완료 후 ‘다시 확인’을 누르세요."
-      : `⚠️ ${result?.error || "로그인 창을 열지 못했습니다."}`);
-  };
+  const loginCodex = async () => setMsg(await openSubscriptionLogin("codex"));
+  const loginClaude = async () => setMsg(await openSubscriptionLogin("claude"));
 
   const setAiRuntime = async (mode: "subscription" | "openclaw") => {
     setBusy(true); setMsg("");
     try {
       await postReadiness({ action: "set-ai-runtime", mode });
       setMsg(mode === "subscription"
-        ? "✅ 구독 AI 모드로 전환했습니다. Claude를 총괄로, Codex를 코딩 엔진으로 사용합니다."
+        ? "✅ 구독 AI 모드로 전환했습니다. 목표의 기본 담당은 기획·검토 Codex, 구현 Claude입니다."
         : "✅ OpenClaw·로컬/API 제공자 모드로 전환했습니다.");
+    } catch (error: any) { setMsg(`⚠️ ${String(error?.message || error)}`); }
+    finally { setBusy(false); }
+  };
+
+  const testSubscription = async () => {
+    setBusy(true); setMsg("구독 응답을 확인하는 중… (구독 사용량이 소모됩니다)");
+    try {
+      const response = await fetch("/api/agent", { method: "POST", headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(120_000), body: JSON.stringify({ agentId: "review", subscriptionCheck: true, message: "도구를 사용하거나 파일을 읽지 말고 '연결 확인 완료'라고만 답하세요." }) });
+      const body = await response.json();
+      if (!response.ok || !body.ok) throw new Error(body.error || "응답 확인 실패");
+      const meta = body.run?.result?.meta?.agentMeta;
+      setMsg(`✅ 실제 응답 수신 · ${meta?.engine || "실행 경로 확인 불가"} · ${meta?.fallback ? "대체 경로 사용" : "기본 경로 사용"}. 상세 내용은 사이드바 ‘모델 자동 배치 · 실제 실행’에서 확인하세요.`);
     } catch (error: any) { setMsg(`⚠️ ${String(error?.message || error)}`); }
     finally { setBusy(false); }
   };
@@ -302,9 +305,12 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
     setBusy(true); setMsg("");
     try {
       const result = await restoreBackup(file);
+      setRestoredProjects(result.imported);
       const copies = result.imported.filter((item) => item.copied).length;
-      setMsg(`✅ 프로젝트 ${result.imported.length}개·파일 ${result.files.toLocaleString()}개를 복원했습니다.${copies ? ` 기존 프로젝트 ${copies}개는 복원본 사본으로 만들었습니다.` : ""}`);
-      await Promise.all([refreshReadiness(), refreshBackupStatus()]);
+      const reviewCount = result.assetsNeedingReview ?? 0;
+      const reviewNotice = reviewCount ? ` 다시 검토할 에셋이 ${reviewCount}건 있습니다. 아트 보관함에서 복원된 시안을 확인하세요.` : "";
+      setMsg(`✅ 프로젝트 ${result.imported.length}개·파일 ${result.files.toLocaleString()}개를 복원했습니다.${copies ? ` 기존 프로젝트 ${copies}개는 복원본 사본으로 만들었습니다.` : ""}${reviewNotice}`);
+      await Promise.all([refreshReadiness(), refreshBackupStatus(), useVE.getState().loadProjects()]);
     } catch (error: any) { setMsg(`⚠️ ${String(error?.message || error)}`); }
     finally {
       setBusy(false);
@@ -321,9 +327,6 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
   const [closing, setClosing] = useState(false);
 
   const subscriptionReady = Boolean(ready?.claude.subscription || ready?.codex.subscription);
-  const essentialReady = ready
-    ? [ready.data.projects > 0, subscriptionReady, ready.codex.workdir.exists && ready.codex.workdir.writable, Boolean(secretProtection?.ok)].filter(Boolean).length
-    : 0;
 
   const secretProtectionMessage = (() => {
     const state = secretProtection;
@@ -341,6 +344,25 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
     setTimeout(onClose, 400);
   };
 
+  async function openRestoredProject(id: string, reviewArt = false) {
+    setBusy(true);
+    try {
+      const studio = useVE.getState();
+      await studio.loadProjects();
+      if (!useVE.getState().projects.some(project => project.id === id)) throw new Error("복원한 프로젝트를 목록에서 찾을 수 없습니다.");
+      markOnboarded();
+      await studio.setActiveProject(id);
+      if (reviewArt) {
+        onClose();
+        studio.openDocViewer("art", id);
+      } else {
+        finish();
+      }
+    } catch (error) {
+      setMsg(error instanceof Error ? error.message : "복원한 프로젝트를 열 수 없습니다.");
+    } finally { setBusy(false); }
+  }
+
   const saveCustom = async () => {
     setBusy(true);
     setMsg("");
@@ -348,11 +370,13 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
       if (provider === "ollama") {
         // 로컬은 키 불필요 — 설치·모델 존재만 안내
         const info = await getModelsInfo();
-        if (!info.providers.ollama) {
+        if (!info.subscription?.localReady) {
           setMsg("⚠️ Ollama가 감지되지 않았습니다. ollama.com에서 설치하고 `ollama pull qwen3.5:4b` 후 다시 시도하세요.");
           setBusy(false);
           return;
         }
+        await saveSubscriptionSettings({ ...info.subscription, localFallbackEnabled: true });
+        await postReadiness({ action: "set-ai-runtime", mode: "subscription" });
         finish();
         return;
       }
@@ -385,16 +409,28 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
           </div>
         </div>
 
+        {(path === null || path === "pc") && <a className="btn tiny" href={setupPromptUrl} download="AI_SETUP_PROMPT.txt">설치 도우미 AI용 프롬프트 저장</a>}
+
         {path === null && (
           <>
             <div className="onb-q">어떻게 시작할까요?</div>
             <div className="onb-choices">
               <button className="onb-choice" onClick={() => setPath("pc")}>
                 <div className="onb-choice-icon">🖥️</div>
-                <div className="onb-choice-title">PC 앱 준비 확인</div>
+                <div className="onb-choice-title">구독으로 시작 · 기본 추천</div>
                 <div className="onb-choice-desc dim">
-                  기존 프로젝트를 가져오고 Claude·Codex 구독 로그인과 코딩 폴더를 한 번에 점검합니다.
+                  Claude 또는 ChatGPT 구독에 로그인하면 시작할 수 있어요. NVIDIA 키·Ollama 설치는 필요 없습니다.
                 </div>
+              </button>
+              <button className="onb-choice" onClick={() => {
+                const studio = useVE.getState();
+                studio.setView("data");
+                studio.setMobilePanel("work");
+                finish();
+              }}>
+                <div className="onb-choice-icon">📊</div>
+                <div className="onb-choice-title">밸런스 표부터 열기</div>
+                <div className="onb-choice-desc dim">계정 연결 없이 게임 수치를 편집하세요. 빈 프로젝트에서는 예시 표로 시작할 수 있습니다.</div>
               </button>
               <button className="onb-choice" onClick={() => setPath("connect")}>
                 <div className="onb-choice-icon">🔗</div>
@@ -405,9 +441,9 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
               </button>
               <button className="onb-choice" onClick={() => setPath("custom")}>
                 <div className="onb-choice-icon">🔧</div>
-                <div className="onb-choice-title">직접 설정하기</div>
+                <div className="onb-choice-title">추가 모델 연결 · 선택 사항</div>
                 <div className="onb-choice-desc dim">
-                  내 컴퓨터에서 직접 돌립니다. 어떤 AI 모델을 쓸지 고르고 필요하면 API 키를 넣어요.
+                  로컬 Ollama나 외부 API를 추가로 활용할 때만 설정하세요. 구독 사용의 필수 준비물이 아닙니다.
                 </div>
               </button>
             </div>
@@ -417,7 +453,10 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
 
         {path === "pc" && (
           <>
-            <div className="onb-q">핵심 실행 환경 · {essentialReady}/4 준비 <span className="dim">(열어 둔 동안 자동 새로고침)</span></div>
+            <div className="onb-q">{ready?.aiRuntime === "subscription" ? subscriptionReady ? "구독 연결 준비 완료" : "구독 로그인으로 시작하세요" : "고급 로컬/API 모드"}</div>
+            <p className="onb-p dim">Claude·Codex 중 하나만 연결해도 기획·대화가 가능합니다. 목표 작업판에서는 Codex가 기획·검토하고 Claude가 구현 변경안을 만듭니다. 개발 작업에서 자동 배정을 선택하면 구현 요청이 목표 초안으로 열립니다. Codex를 직접 선택해 파일을 수정하려면 Codex 로그인과 작업 폴더가 필요합니다. 로그인 확인은 실제 응답 성공과 다릅니다.</p>
+            <p className="onb-p dim">Ollama·NVIDIA 키·OpenClaw는 구독 사용에 필수가 아닙니다. 대체 연결 없이 구독 한도가 끝나면 중지하고, 한도 회복 후 같은 요청을 다시 실행하세요.</p>
+            <button className="btn small" disabled={busy || !subscriptionReady || ready?.aiRuntime !== "subscription"} onClick={() => void testSubscription()}>실제 응답 확인 (구독 사용량 소모)</button>
             {!ready ? <p className="onb-p dim">상태를 확인하는 중…</p> : (
               <div className="onb-ready-grid">
                 <div className={`onb-ready ${ready.data.projects > 0 ? "ok" : "warn"}`}>
@@ -428,24 +467,27 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                 <div className={`onb-ready ${ready.aiRuntime === "subscription" && subscriptionReady ? "ok" : "warn"}`}>
                   <b>{ready.aiRuntime === "subscription" ? "✨" : "⚙️"} 기본 AI 실행 방식</b>
                   <span>{ready.aiRuntime === "subscription"
-                    ? subscriptionReady ? "구독 AI · Claude 총괄 + Codex 코딩" : "구독 AI 선택됨 · 로그인이 필요합니다."
+                    ? subscriptionReady ? "구독 AI · 역할 배정 사용" : "구독 AI 선택됨 · 로그인이 필요합니다."
                     : "OpenClaw · 로컬/API 제공자"}</span>
                   <div className="onb-ready-actions">
                     <button className="btn tiny" onClick={() => void setAiRuntime("subscription")} disabled={busy || ready.aiRuntime === "subscription"}>구독 AI 사용</button>
                     <button className="btn tiny" onClick={() => void setAiRuntime("openclaw")} disabled={busy || ready.aiRuntime === "openclaw"}>OpenClaw 사용</button>
                   </div>
                 </div>
-                <div className={`onb-ready ${ready.claude.subscription ? "ok" : "warn"}`}>
-                  <b>{ready.claude.subscription ? "✅" : "⚠️"} Claude Code · 총괄</b>
+                <div className={`onb-ready ${ready.claude.subscription ? "ok" : ""}`}>
+                  <b>{ready.claude.subscription ? "✅" : "○"} Claude Code · 목표 구현</b>
                   <span>{ready.claude.detail}{ready.claude.version ? ` · v${ready.claude.version}` : ""}</span>
                   <button className="btn tiny" onClick={() => void loginClaude()}>Claude 구독 로그인</button>
                 </div>
-                <div className={`onb-ready ${ready.codex.subscription ? "ok" : "warn"}`}>
-                  <b>{ready.codex.subscription ? "✅" : "⚠️"} Codex · 코딩</b>
+                <div className={`onb-ready ${ready.codex.subscription ? "ok" : ""}`}>
+                  <b>{ready.codex.subscription ? "✅" : "○"} Codex · 목표 기획·검토</b>
                   <span>{ready.codex.detail}{ready.codex.version ? ` · v${ready.codex.version}` : ""}</span>
                   <button className="btn tiny" onClick={() => void loginCodex()}>ChatGPT 구독 로그인</button>
                 </div>
-                <div className={`onb-ready ${ready.gateway.running ? "ok" : "warn"}`}>
+                <details open={ready.aiRuntime === "openclaw"}>
+                <summary>추가 연결 · 로컬/API/OpenClaw (선택)</summary>
+                <p>사용하지 않는 구성요소는 설치하지 않아도 됩니다. 자동 대체는 사이드바 ‘구독 모델·선택형 대체 연결’에서 별도로 허용하세요. 외부 API는 추가 비용이 발생할 수 있습니다.</p>
+                <div className="onb-ready">
                   <b>{ready.gateway.running ? "✅" : "⚠️"} OpenClaw Gateway</b>
                   <span>{ready.gateway.running ? `실행 중 · 에이전트 ${ready.gateway.agents}명` : ready.gateway.configured ? "설정됨 · 현재 중지" : "초기 설정 필요"}{ready.gateway.version ? ` · v${ready.gateway.version}` : ""}</span>
                   <div className="onb-ready-actions">
@@ -468,13 +510,15 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                     </div>
                   </div>
                 )}
-                <div className={`onb-ready ${ready.ollama.running && ready.ollama.recommendedInstalled ? "ok" : "warn"}`}>
-                  <b>{ready.ollama.running && ready.ollama.recommendedInstalled ? "✅" : "⚠️"} 로컬 AI · Ollama</b>
+                <div className="onb-ready">
+                  <b>{ready.ollama.running && ready.ollama.recommendedInstalled ? "✅" : "○"} 로컬 AI · Ollama (선택)</b>
                   <span>{ready.ollama.running
                     ? `v${ready.ollama.version || "확인 중"} · 모델 ${ready.ollama.models?.length ?? 0}개${ready.ollama.recommendedInstalled ? ` · ${ready.ollama.recommendedModel || "qwen3.5:4b"} 준비됨` : " · 추천 모델 필요"}`
-                    : "Ollama가 실행되지 않았습니다."}</span>
+                    : "미연결 · 구독 사용에는 필요하지 않습니다."}</span>
                   {!ready.ollama.recommendedInstalled && <button className="btn tiny" onClick={() => void pullRecommendedModel()}>추천 모델 받기</button>}
                 </div>
+                <UserKeyCenter onNotice={setMsg} />
+                </details>
                 <div className={`onb-ready ${ready.codex.workdir.exists && ready.codex.workdir.writable ? "ok" : "warn"}`}>
                   <b>{ready.codex.workdir.exists && ready.codex.workdir.writable ? "✅" : "⚠️"} 구독 AI 작업 폴더</b>
                   <span title={ready.codex.workdir.dir}>{ready.codex.workdir.dir || "선택되지 않음"}</span>
@@ -482,7 +526,7 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                 </div>
                 <div className="onb-ready ok">
                   <b>✨ 업데이트로 추가된 기능</b>
-                  <span>공식 CLI 구독 실행·Claude 총괄 + Codex 구현·API 과금 환경 차단·동시 실행 제한</span>
+                  <span>목표 작업판에서 역할별 구독 모델과 수정 범위, 검증 절차를 설정할 수 있습니다.</span>
                 </div>
                 <div className={`onb-ready ${backup?.projects ? "ok" : "warn"}`}>
                   <b>💾 프로젝트 백업·복원</b>
@@ -494,6 +538,11 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                   <div className="onb-ready-actions">
                     <button className="btn tiny" onClick={() => void exportProjects()} disabled={busy || !backup?.projects}>전체 백업</button>
                     <button className="btn tiny" onClick={() => backupInput.current?.click()} disabled={busy}>백업 복원</button>
+                    {restoredProjects.map(({ id, assetsNeedingReview }) => <div key={id} className="flex flex-wrap items-center gap-2" role="group" aria-label={projects.find(project => project.id === id)?.name || id}>
+                      <span>{projects.find(project => project.id === id)?.name || id}</span>
+                      <button className="btn tiny" disabled={busy} onClick={() => void openRestoredProject(id)}>복원한 프로젝트 열기</button>
+                      {!!assetsNeedingReview && <button className="btn tiny" disabled={busy} onClick={() => void openRestoredProject(id, true)}>복원 에셋 {assetsNeedingReview}건 검토</button>}
+                    </div>)}
                     <input
                       ref={backupInput}
                       type="file"
@@ -506,11 +555,14 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                     />
                   </div>
                 </div>
+                <ReleaseEvidenceViewer currentVersion={update?.currentVersion} />
                 {update && (
                   <div className={`onb-ready ${["error", "backup-error", "disabled"].includes(update.status) ? "warn" : "ok"}`}>
                     <b>{["error", "backup-error", "disabled"].includes(update.status) ? "⚠️" : update.status === "downloading" ? "⬇️" : update.status === "backing-up" ? "💾" : "✅"} Vision Engine 업데이트</b>
                     <span>
-                      현재 v{update.currentVersion} · {update.message}
+                      데스크톱 앱 v{update.currentVersion} · Studio 서버 {ready?.studioVersion ? "v" + ready.studioVersion : ready ? "버전 정보 없음" : "확인 중"}
+                      {ready?.studioVersion && ready.studioVersion !== update.currentVersion && " · 앱과 서버의 버전이 다릅니다."}
+                      {" · "}{update.message}
                       {update.status === "downloading" ? ` · ${Math.round(update.progress || 0)}%` : ""}
                       {update.backupName ? ` · 보호 백업: ${update.backupName}` : ""}
                     </span>
@@ -525,8 +577,6 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                 )}
               </div>
             )}
-            <div className="onb-q">고급 연결 · API 키가 필요한 외부 서비스만</div>
-            <UserKeyCenter onNotice={setMsg} />
             {msg && <div className="onb-msg">{msg}</div>}
             <div className="onb-actions">
               <button className="btn" onClick={() => setPath(null)} disabled={busy}>← 뒤로</button>
@@ -574,14 +624,15 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
 
         {path === "custom" && (
           <>
-            <div className="onb-q">직접 설정 — 모델 선택</div>
+            <div className="onb-q">선택형 연결 — 로컬·외부 API</div>
+            <p className="onb-p dim">구독만 사용하려면 뒤로 돌아가 구독 로그인을 선택하세요. 아래 연결은 선택 사항이며, API 키 등록만으로 유료 API 자동 전환에 동의한 것은 아닙니다.</p>
             <div className="onb-providers">
               <button
                 className={`onb-prov ${provider === "ollama" ? "on" : ""}`}
                 onClick={() => setProvider("ollama")}
               >
                 <b>🖥️ 로컬 Ollama</b>
-                <span className="onb-tag ok">추천 · 무료 · 오프라인</span>
+                <span className="onb-tag ok">선택 · 로컬 실행</span>
                 <span className="dim">내 PC에서 실행. 키 불필요. 데이터가 밖으로 안 나감.</span>
               </button>
               <button
@@ -589,8 +640,8 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                 onClick={() => setProvider("nvidia")}
               >
                 <b>☁️ NVIDIA (클라우드)</b>
-                <span className="onb-tag">무료 티어 · 빠르고 품질 높음</span>
-                <span className="dim">build.nvidia.com에서 무료 키 발급. 과도기용 — 로컬이 궁극 목표.</span>
+                <span className="onb-tag">선택 · 외부 API</span>
+                <span className="dim">본인 키로 연결합니다. 요금·제공 한도는 제공자 계정에서 확인하세요.</span>
               </button>
               <button
                 className={`onb-prov ${provider === "github" ? "on" : ""}`}
@@ -626,7 +677,7 @@ export function Onboarding({ onClose, initialPath = null }: { onClose: () => voi
                 ← 뒤로
               </button>
               <button className="btn primary" onClick={() => void saveCustom()} disabled={busy}>
-                {busy ? "설정 중…" : provider === "ollama" ? "로컬로 시작 →" : "키 저장하고 시작 →"}
+                {busy ? "설정 중…" : provider === "ollama" ? "로컬 대체 연결 →" : "키 저장 →"}
               </button>
             </div>
           </>

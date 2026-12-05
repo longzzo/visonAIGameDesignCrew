@@ -3,7 +3,11 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$InstallerPath,
   [int]$Port = 0,
-  [string]$ReportPath = ""
+  [string]$ReportPath = "",
+  [ValidatePattern("^[0-9a-fA-F]{64}$")]
+  [string]$ExpectedInstallerSha256,
+  [switch]$DesktopOnly,
+  [switch]$PreflightOnly
 )
 
 Set-StrictMode -Version Latest
@@ -14,17 +18,59 @@ if ($env:OS -ne "Windows_NT") {
   throw "Windows 설치 E2E는 Windows에서만 실행할 수 있습니다."
 }
 
-# electron-builder NSIS는 사용자 단위 설치 등록을 공유한다. 이미 설치된 PC에서
-# 임시 /D 경로로 E2E를 실행하면 기존 앱을 먼저 제거할 수 있으므로 클린 환경만 허용한다.
+# electron-builder는 app.visionengine.desktop의 NSIS 등록에 이 GUID를 사용한다.
+$nsisAppGuid = "20867c24-0675-5053-bc1c-9fc759208847"
+$registrationPaths = @(
+  "HKCU:\Software\$nsisAppGuid",
+  "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$nsisAppGuid",
+  "HKLM:\Software\$nsisAppGuid",
+  "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$nsisAppGuid",
+  "HKLM:\Software\WOW6432Node\$nsisAppGuid",
+  "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$nsisAppGuid"
+)
+$registeredInstallations = $registrationPaths | Where-Object { Test-Path -LiteralPath $_ }
 $existingInstalledApp = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Programs\Vision Engine\Vision Engine.exe"
-if (Test-Path -LiteralPath $existingInstalledApp) {
-  throw "기존 Vision Engine 설치가 있어 E2E를 중단했습니다. 실제 사용자 앱을 보호하려면 클린 Windows VM 또는 GitHub Actions runner에서 실행하세요: $existingInstalledApp"
-}
-
 $resolvedInstaller = (Resolve-Path -LiteralPath $InstallerPath).Path
-if ([IO.Path]::GetExtension($resolvedInstaller) -ne ".exe") {
+if ([IO.Path]::GetExtension($resolvedInstaller) -ne ".exe" -or !(Test-Path -LiteralPath $resolvedInstaller -PathType Leaf)) {
   throw "NSIS .exe 설치 파일이 필요합니다."
 }
+
+$folders = @([Environment]::GetFolderPath("DesktopDirectory"), [Environment]::GetFolderPath("CommonDesktopDirectory")) | Where-Object { $_ }
+$shortcutFolders = @($folders) + @([Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("CommonPrograms"))
+$shortcutPaths = @($shortcutFolders | Where-Object { $_ } | ForEach-Object { Join-Path $_ "Vision Engine.lnk" })
+$existingShortcuts = @($shortcutPaths | Where-Object { Test-Path -LiteralPath $_ })
+$node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$activeAppPids = @(Get-Process -Name "Vision Engine" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$blockers = @(
+  if ($activeAppPids.Count) { "실행 중인 Vision Engine이 있습니다. 별도의 Windows 시험 환경을 사용하세요." }
+  if ($registeredInstallations -or (Test-Path -LiteralPath $existingInstalledApp)) { "기존 Vision Engine 설치가 있습니다." }
+  if ($existingShortcuts.Count) { "기존 Vision Engine 바로가기가 있습니다." }
+
+)
+$installerSha256 = (Get-FileHash -LiteralPath $resolvedInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($ExpectedInstallerSha256 -and $ExpectedInstallerSha256 -ne $installerSha256) {
+  $blockers += "설치 파일 SHA-256이 배포 보고서와 다릅니다."
+}
+$desktopReady = $blockers.Count -eq 0
+if (!$node -and (!$DesktopOnly -or $PreflightOnly)) { $blockers += "작업 PC 도구 검증에 사용할 Node.js 실행 파일이 없습니다." }
+if ($PreflightOnly) {
+  $json = [pscustomobject]@{
+    stage = "preflight"; readyForDesktopTest = $desktopReady; workerNodeAvailable = [bool]$node; readyForInstallTest = ($blockers.Count -eq 0)
+    installer = $resolvedInstaller; installerSha256 = $installerSha256
+    expectedInstallerSha256 = $ExpectedInstallerSha256
+    existingShortcuts = $existingShortcuts; activeAppPids = $activeAppPids
+    blockers = $blockers; installerExecuted = $false
+  } | ConvertTo-Json -Depth 3
+  if ($ReportPath) {
+    $destination = [IO.Path]::GetFullPath($ReportPath)
+    if ([IO.Path]::GetExtension($destination) -ne ".json") { throw "사전 점검 보고서는 .json 파일 경로를 지정하세요." }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+    [IO.File]::WriteAllText($destination, $json, [Text.UTF8Encoding]::new($false))
+  }
+  $json
+  return
+}
+if ($blockers.Count) { throw ($blockers -join " ") }
 
 $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $runRoot = [IO.Path]::GetFullPath((Join-Path $tempBase ("vision-engine-release-e2e-" + [guid]::NewGuid().ToString("N"))))
@@ -42,6 +88,9 @@ $baseUrl = "http://127.0.0.1:$Port"
 $appProcess = $null
 $uninstaller = $null
 $uninstallVerified = $false
+$installedShortcut = $null
+$projectMarker = Join-Path $testProjectDir "project.json"
+$projectHashBeforeRemoval = $null
 $startedAt = Get-Date
 $report = $null
 $resolvedReport = ""
@@ -65,11 +114,67 @@ function Wait-Readiness([datetime]$Deadline) {
   throw "준비 API 시간 초과: $lastError"
 }
 
+function Get-TestRuntime([int]$RuntimePort, [Diagnostics.Process]$App) {
+  $listener = Get-NetTCPConnection -LocalAddress "127.0.0.1" -LocalPort $RuntimePort -State Listen -ErrorAction Stop
+  $process = Get-Process -Id $listener.OwningProcess -ErrorAction Stop
+  # 종료 및 재생성 사이에도 같은 프로세스를 가리키도록 핸들을 먼저 확보한다.
+  $null = $process.Handle
+  $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -ErrorAction Stop
+  if ($App.HasExited -or $process.HasExited -or $process.Path -ne $App.Path -or $details.ParentProcessId -ne $App.Id) {
+    throw "시험 포트의 서버가 이번에 실행한 앱의 자식 프로세스가 아닙니다."
+  }
+  return $process
+}
+
+function Test-RemovalState([string]$Exe, [string[]]$Links, [string]$Marker, [string]$ExpectedHash, [string[]]$UninstallKeys) {
+  $afterHash = if (Test-Path -LiteralPath $Marker -PathType Leaf) { (Get-FileHash -LiteralPath $Marker -Algorithm SHA256).Hash.ToLowerInvariant() }
+  $preserved = $null -ne $afterHash -and $afterHash -eq $ExpectedHash
+  return [ordered]@{
+    executableRemoved = !(Test-Path -LiteralPath $Exe)
+    shortcutRemoved = @($Links | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0
+    uninstallRegistrationRemoved = @($UninstallKeys | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0
+    projectFilePreserved = $preserved
+    projectSha256Before = $ExpectedHash.ToLowerInvariant()
+    projectSha256After = $afterHash
+  }
+}
+
 function Stop-TestProcesses {
   if (-not (Test-Path -LiteralPath $appExe)) { return }
   Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $appExe } |
     Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function Wait-StartupWindows([string]$ExpectedExe, [datetime]$Deadline) {
+  $splash = $null
+  while ((Get-Date) -lt $Deadline) {
+    $windows = Get-Process -Name "Vision Engine" -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -eq $ExpectedExe -and $_.MainWindowHandle -ne 0 }
+    foreach ($window in $windows) {
+      $title = $window.MainWindowTitle
+      if ($title -like "*준비 중*") { $splash = $title }
+      if ($title -like "*스튜디오*") {
+        if (!$splash) { throw "스튜디오가 열렸지만 별도 준비 창을 관측하지 못했습니다." }
+        return [pscustomobject]@{ Splash = $splash; Studio = $title; Process = $window }
+      }
+    }
+    Start-Sleep -Milliseconds 50
+  }
+  throw "바로가기 실행 후 스튜디오 본창을 확인할 수 없습니다."
+}
+
+function Start-InstalledShortcut([string[]]$DesktopFolders, [string]$ExpectedExe) {
+  $shell = New-Object -ComObject WScript.Shell
+  foreach ($folder in $DesktopFolders) {
+    $link = Join-Path $folder "Vision Engine.lnk"
+    if (!(Test-Path -LiteralPath $link -PathType Leaf)) { continue }
+    $target = $shell.CreateShortcut($link).TargetPath
+    if ($target -ne $ExpectedExe) { continue }
+    Start-Process -FilePath $link
+    return $link
+  }
+  throw "설치된 앱을 가리키는 바탕화면 바로가기를 찾을 수 없습니다."
 }
 
 try {
@@ -102,11 +207,46 @@ try {
 
   Write-Host "[E2E] 격리 앱 실행 및 준비 상태 확인: $baseUrl"
   $phaseStartedAt = Get-Date
-  $appProcess = Start-Process -FilePath $appExe -ArgumentList "--disable-gpu" -PassThru
+  $installedShortcut = Start-InstalledShortcut $folders $appExe
+  $startup = Wait-StartupWindows $appExe ((Get-Date).AddSeconds(120))
+  $appProcess = $startup.Process
+  $observedTitle = $startup.Studio
   $readiness = Wait-Readiness ((Get-Date).AddSeconds(120))
   $startupSeconds = [math]::Round(((Get-Date) - $phaseStartedAt).TotalSeconds, 2)
   if ($readiness.ok -ne $true -or $readiness.desktop -ne $true) { throw "데스크톱 준비 상태가 올바르지 않습니다." }
+  $null = Get-TestRuntime $Port $appProcess
   if ($readiness.codex.installed -ne $true) { throw "설치본에 Codex 네이티브 실행 파일이 없습니다." }
+
+  Write-Host "[E2E] 설치본 출시 보좌·Windows 작업 PC 도구 검증"
+  $release = Invoke-RestMethod -Uri "$baseUrl/api/steam-release?project=e2e-deck" -TimeoutSec 30
+  if (!$release.ok -or @($release.candidates).Count -ne 0 -or @($release.builds).Count -ne 0) {
+    throw "새 프로젝트의 출시 후보 상태가 올바르지 않습니다."
+  }
+  $workerTool = Join-Path $runRoot "windows-build-worker.mjs"
+  Invoke-WebRequest -Uri "$baseUrl/api/build-workers?project=e2e-deck&tool=win-worker" -UseBasicParsing -TimeoutSec 30 -OutFile $workerTool
+  $shippedWorker = Join-Path $installDir "resources\vision-engine\webapp\dist-server\windows-build-worker.mjs"
+  $workerSha = (Get-FileHash -LiteralPath $workerTool -Algorithm SHA256).Hash.ToLowerInvariant()
+  $shippedSha = (Get-FileHash -LiteralPath $shippedWorker -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($workerSha -ne $shippedSha) {
+    throw "내려받은 작업 PC 도구가 설치본과 다릅니다."
+  }
+  $workerReport = [ordered]@{ standalone = $false; sha256 = $workerSha; shippedSha256 = $shippedSha }
+  if (!$DesktopOnly) {
+    $workerFixture = Join-Path $runRoot "EmberkeeperFirstRoom"
+    foreach ($directory in @("Assets", "Packages", "ProjectSettings")) {
+      New-Item -ItemType Directory -Path (Join-Path $workerFixture $directory) -Force | Out-Null
+    }
+    Set-Content -LiteralPath (Join-Path $workerFixture "ProjectSettings\ProjectVersion.txt") -Value "m_EditorVersion: 6000.3.10f1" -Encoding ascii
+    $inspection = & $node.Source $workerTool inspect $workerFixture
+    if ($LASTEXITCODE -ne 0) { throw "내려받은 작업 PC 도구를 실행할 수 없습니다." }
+    $inspected = ($inspection -join "`n") | ConvertFrom-Json
+    if ($inspected.unity -ne "6000.3.10f1" -or $inspected.sourceSha256 -notmatch "^[a-f0-9]{64}$") {
+      throw "내려받은 작업 PC 도구의 검사 결과가 올바르지 않습니다."
+    }
+    $workerReport.standalone = $true
+    $workerReport.unity = $inspected.unity
+    $workerReport.sourceSha256 = $inspected.sourceSha256
+  }
 
   Write-Host "[E2E] 설치본 PDF·PPTX 발표자료 렌더링 검증"
   $phaseStartedAt = Get-Date
@@ -140,6 +280,8 @@ try {
     if ($actualMagic -ne $expected.Magic) { throw "설치본 발표자료 시그니처 오류: $($expected.Name)" }
   }
   $deckSeconds = [math]::Round(((Get-Date) - $phaseStartedAt).TotalSeconds, 2)
+  $originalPdf = Join-Path $deckDir "deck.pdf"
+  $pdfBeforeBackup = (Get-FileHash -LiteralPath $originalPdf -Algorithm SHA256).Hash.ToLowerInvariant()
 
   Write-Host "[E2E] 전체 프로젝트 백업·비파괴 복원 검증"
   $phaseStartedAt = Get-Date
@@ -165,6 +307,9 @@ try {
     if ($restoredId -eq "e2e-deck" -or -not (Test-Path -LiteralPath (Join-Path $testDataRoot "workspace\projects\$restoredId\project.json"))) {
       throw "기존 프로젝트를 덮어쓰지 않는 복원본이 만들어지지 않았습니다."
     }
+    $restoredPdf = Join-Path $testDataRoot "workspace\projects\$restoredId\deck\deck.pdf"
+    $pdfAfterImport = (Get-FileHash -LiteralPath $restoredPdf -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($pdfAfterImport -ne $pdfBeforeBackup) { throw "백업에서 복원한 발표자료 PDF가 원본과 다릅니다." }
   } finally {
     $backupClient.Dispose()
   }
@@ -194,12 +339,8 @@ try {
 
   Write-Host "[E2E] 내장 Studio 런타임 비정상 종료·자동 복구 검증"
   $phaseStartedAt = Get-Date
-  $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -First 1
-  $runtimeProcessId = [int]$listener.OwningProcess
-  if ($runtimeProcessId -le 0 -or $runtimeProcessId -eq $appProcess.Id) {
-    throw "내장 Studio 런타임 프로세스를 식별하지 못했습니다."
-  }
-  Stop-Process -Id $runtimeProcessId -Force -ErrorAction Stop
+  $originalRuntime = Get-TestRuntime $Port $appProcess
+  $originalRuntime.Kill()
   $downObserved = $false
   $downDeadline = (Get-Date).AddSeconds(15)
   while ((Get-Date) -lt $downDeadline) {
@@ -213,10 +354,16 @@ try {
   }
   if (-not $downObserved) { throw "Studio 런타임 종료 상태를 관측하지 못했습니다." }
   $readinessAfterRecovery = Wait-Readiness ((Get-Date).AddSeconds(120))
-  if ($readinessAfterRecovery.ok -ne $true -or $appProcess.HasExited) {
+  $recoveredRuntime = Get-TestRuntime $Port $appProcess
+  if ($readinessAfterRecovery.ok -ne $true -or !$originalRuntime.HasExited -or $recoveredRuntime.Id -eq $originalRuntime.Id) {
     throw "Studio 런타임 자동 복구에 실패했습니다."
   }
   $recoverySeconds = [math]::Round(((Get-Date) - $phaseStartedAt).TotalSeconds, 2)
+  $pdfAfterRecovery = (Get-FileHash -LiteralPath $originalPdf -Algorithm SHA256).Hash.ToLowerInvariant()
+  $restoredPdfAfterRecovery = (Get-FileHash -LiteralPath $restoredPdf -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($pdfAfterRecovery -ne $pdfBeforeBackup -or $restoredPdfAfterRecovery -ne $pdfBeforeBackup) {
+    throw "런타임 복구 후 원래 프로젝트 또는 복원한 프로젝트의 발표자료가 다릅니다."
+  }
 
   Write-Host "[E2E] 단일 인스턴스 검증"
   $second = Start-Process -FilePath $appExe -ArgumentList "--disable-gpu" -PassThru
@@ -227,10 +374,17 @@ try {
   if ($appProcess.HasExited) { throw "두 번째 실행 뒤 기존 앱이 종료되었습니다." }
   $readinessAfterSecondLaunch = Wait-Readiness ((Get-Date).AddSeconds(30))
 
+  $projectHashBeforeRemoval = (Get-FileHash -LiteralPath $projectMarker -Algorithm SHA256).Hash
   $report = [ordered]@{
-    ok = $true
+    ok = !$DesktopOnly
+    scope = if ($DesktopOnly) { "desktop-only" } else { "full" }
     installer = $resolvedInstaller
+    installerSha256 = $installerSha256
     installedExecutable = $appExe
+    runningAppSha256 = (Get-FileHash -LiteralPath $appProcess.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    desktopShortcut = $installedShortcut
+    observedSplashTitle = $startup.Splash
+    observedWindowTitle = $observedTitle
     runtimePort = $Port
     desktop = [bool]$readinessAfterSecondLaunch.desktop
     codexInstalled = [bool]$readinessAfterSecondLaunch.codex.installed
@@ -240,8 +394,13 @@ try {
     hostileOriginBlocked = $true
     singleInstance = $true
     deckFormats = @("html", "pdf", "pptx")
+    steamReleaseAvailable = $true
+    downloadedWindowsWorker = $workerReport
     backupRoundTrip = $true
+    projectPdf = [ordered]@{ beforeBackup = $pdfBeforeBackup; afterImport = $pdfAfterImport
+      afterRecovery = $pdfAfterRecovery; restoredAfterRecovery = $restoredPdfAfterRecovery }
     runtimeAutoRecovery = $true
+    runtimeProcesses = [ordered]@{ app = $appProcess.Id; before = $originalRuntime.Id; after = $recoveredRuntime.Id }
     timings = [ordered]@{
       installSeconds = $installSeconds
       startupSeconds = $startupSeconds
@@ -252,7 +411,8 @@ try {
   }
 
   if (-not $ReportPath) {
-    $ReportPath = Join-Path (Split-Path -Parent $resolvedInstaller) "windows-e2e-report.json"
+    $reportName = if ($DesktopOnly) { "windows-desktop-report.json" } else { "windows-e2e-report.json" }
+    $ReportPath = Join-Path (Split-Path -Parent $resolvedInstaller) $reportName
   }
   $resolvedReport = [IO.Path]::GetFullPath($ReportPath)
 } finally {
@@ -265,9 +425,18 @@ try {
     if ($remove.ExitCode -ne 0) { throw "제거 프로그램 종료 코드: $($remove.ExitCode)" }
     $deadline = (Get-Date).AddSeconds(30)
     while ((Test-Path -LiteralPath $appExe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-    $uninstallVerified = -not (Test-Path -LiteralPath $appExe)
+    if ($null -ne $report) {
+      do {
+        $uninstallKeys = @($registrationPaths | Where-Object { $_ -like '*\Uninstall\*' })
+        $state = Test-RemovalState $appExe $shortcutPaths $projectMarker $projectHashBeforeRemoval $uninstallKeys
+        $uninstallVerified = $state.executableRemoved -and $state.shortcutRemoved -and $state.projectFilePreserved -and $state.uninstallRegistrationRemoved
+        if ($uninstallVerified -or (Get-Date) -ge $deadline) { break }
+        Start-Sleep -Milliseconds 200
+      } while ($true)
+      $report["removalState"] = $state
+      if (!$uninstallVerified) { throw "제거 후 실행 파일·바로가기·프로젝트 파일 대조 실패: $($state | ConvertTo-Json -Compress)" }
+    }
     $uninstallSeconds = [math]::Round(((Get-Date) - $phaseStartedAt).TotalSeconds, 2)
-    if (-not $uninstallVerified) { throw "무인 제거 후 실행 파일이 남아 있습니다: $appExe" }
   }
   Stop-TestProcesses
   if (Test-Path -LiteralPath $runRoot) {

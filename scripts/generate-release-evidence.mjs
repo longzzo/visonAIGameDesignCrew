@@ -1,9 +1,13 @@
+import { distributionSettings, evaluateDistributionSettings } from "../webapp/shared/distribution-settings.mjs";
 // 설치 자산·SBOM·E2E·서명·제품 메타데이터를 하나의 재현 가능한 릴리스 증거 묶음으로 만든다.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+import { windowsEvidenceFailures } from "../webapp/shared/windows-evidence.mjs";
+import { missingOfficeEvidence } from "../webapp/shared/office-model-evidence.mjs";
 
 const moduleFile = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(moduleFile), "..");
@@ -26,43 +30,22 @@ const argumentValue = (name) => {
 };
 
 export function commercialGateSummary({ product, verification, e2e, publishUrl = product?.updateUrl }) {
-  const requiredMetadata = [
-    "vendor", "legalName", "sellerCountry", "supportEmail", "websiteUrl", "privacyUrl",
-    "termsUrl", "refundPolicyUrl", "supportPolicyUrl", "updateUrl",
-  ];
-  const missingMetadata = requiredMetadata.filter((field) => !String(product?.[field] || "").trim());
-  if (!Number.isInteger(product?.supportResponseHours) || product.supportResponseHours <= 0) {
-    missingMetadata.push("supportResponseHours");
-  }
-  const invalidMetadata = [];
-  if (product?.supportEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(product.supportEmail))) invalidMetadata.push("supportEmail");
-  if (product?.sellerCountry && !/^[A-Z]{2}$/.test(String(product.sellerCountry))) invalidMetadata.push("sellerCountry");
-  for (const field of ["websiteUrl", "privacyUrl", "termsUrl", "refundPolicyUrl", "supportPolicyUrl", "updateUrl"]) {
-    if (product?.[field] && !/^https:\/\//i.test(String(product[field]))) invalidMetadata.push(field);
-  }
+  const { updateChannelEnabled, metadataComplete, missingMetadata, invalidMetadata } = evaluateDistributionSettings(distributionSettings(product, publishUrl));
   const signaturesValid = verification?.signature === "Valid" && verification?.appSignature === "Valid";
   const packageVerified = verification?.ok === true;
-  const windowsE2E = e2e?.ok === true
-    && e2e?.securityHeaders === true
-    && e2e?.hostileHostBlocked === true
-    && e2e?.hostileOriginBlocked === true
-    && e2e?.singleInstance === true
-    && e2e?.backupRoundTrip === true
-    && e2e?.runtimeAutoRecovery === true
-    && e2e?.uninstallVerified === true
-    && ["html", "pdf", "pptx"].every((format) => e2e?.deckFormats?.includes(format));
-  const updateChannelEnabled = product?.updatesEnabled === true
-    && /^https:\/\//i.test(String(product?.updateUrl || ""))
-    && String(publishUrl || "") === String(product?.updateUrl || "");
-  const metadataComplete = missingMetadata.length === 0 && invalidMetadata.length === 0;
+  const windowsE2E = windowsEvidenceFailures(e2e, verification?.sha256, verification?.appSha256).length === 0;
   const blockers = [];
   if (!packageVerified) blockers.push("패키지 구조 검증 실패");
+  const missingArt = missingOfficeEvidence(verification?.officeMemorial);
+  const officeArtVerified = missingArt.length === 0;
+  if (!officeArtVerified) blockers.push("사무실 기념비 확인 필요 · " + missingArt.join(", "));
   if (!windowsE2E) blockers.push("Windows 전체 E2E 미통과");
   if (!signaturesValid) blockers.push("Windows Authenticode 서명 미완료");
   if (!updateChannelEnabled) blockers.push("공개 자동 업데이트 채널 미활성");
   if (!metadataComplete) blockers.push(`제품 메타데이터 미완료: ${[...missingMetadata, ...invalidMetadata.map((field) => `${field}(형식)`)].join(", ")}`);
   return {
     packageVerified,
+    officeArtVerified,
     windowsE2E,
     signaturesValid,
     updateChannelEnabled,
@@ -107,9 +90,9 @@ export function validateUpdateManifest(text, { version, installerName, installer
   if (declaredSize !== fs.statSync(installerFile).size) throw new Error("latest.yml 설치 파일 크기 불일치");
 }
 
-export function generateReleaseEvidence({ e2eReport = "", strict = false, allowMissingE2e = false } = {}) {
+export function generateReleaseEvidence({ output = "", e2eReport = "", strict = false, allowMissingE2e = false } = {}) {
   const desktopDir = path.join(root, "desktop");
-  const outputDir = path.join(desktopDir, "dist-installer");
+  const outputDir = output ? path.resolve(output) : path.join(desktopDir, "dist-installer");
   const desktopPackage = readJson(path.join(desktopDir, "package.json"));
   const product = readJson(path.join(root, "config", "product.json"));
   const version = String(desktopPackage.version);
@@ -137,23 +120,29 @@ export function generateReleaseEvidence({ e2eReport = "", strict = false, allowM
     e2eFile = "";
   }
 
-  const verification = runJson(process.execPath, [path.join(desktopDir, "scripts", "verify-package.mjs")], root, "패키지 검증");
+  const verification = runJson(process.execPath, [path.join(desktopDir, "scripts", "verify-package.mjs"), `--output=${outputDir}`], root, "패키지 검증");
   const webappSbom = createSbom(path.join(root, "webapp"));
+  const runtimeSbom = createSbom(path.join(root, "webapp", ".desktop-runtime"));
   const desktopSbom = createSbom(desktopDir);
   const webappSbomFile = path.join(outputDir, "webapp-sbom.cdx.json");
+  const runtimeSbomFile = path.join(outputDir, "runtime-sbom.cdx.json");
   const desktopSbomFile = path.join(outputDir, "desktop-sbom.cdx.json");
   writeAtomic(webappSbomFile, `${JSON.stringify(webappSbom, null, 2)}\n`);
+  writeAtomic(runtimeSbomFile, JSON.stringify(runtimeSbom, null, 2) + "\n");
   writeAtomic(desktopSbomFile, `${JSON.stringify(desktopSbom, null, 2)}\n`);
 
   const thirdPartySource = path.join(root, "THIRD-PARTY-NOTICES.md");
   const thirdParty = path.join(outputDir, "THIRD-PARTY-NOTICES.md");
   fs.copyFileSync(thirdPartySource, thirdParty);
-  const inputs = [installer, blockmap, latest, webappSbomFile, desktopSbomFile, ...(e2eFile ? [e2eFile] : []), thirdParty];
+  const inputs = [installer, blockmap, latest, webappSbomFile, desktopSbomFile, runtimeSbomFile, ...(e2eFile ? [e2eFile] : []), thirdParty];
   const artifacts = inputs.map((file) => ({
     name: path.basename(file),
     bytes: fs.statSync(file).size,
     sha256: hashFile("sha256", file),
   })).sort((a, b) => a.name.localeCompare(b.name));
+  const verifiedInstaller = artifacts.find(artifact => artifact.name === installerName);
+  if (verifiedInstaller.sha256 !== verification.sha256 || verifiedInstaller.bytes !== verification.bytes)
+    throw new Error("패키지 검사 후 설치 파일이 달라졌습니다. 현재 파일로 다시 검증하세요.");
   const publishUrl = desktopPackage.build?.publish?.find?.((entry) => entry?.provider === "generic")?.url || "";
   const gates = commercialGateSummary({ product, verification, e2e, publishUrl });
   const evidence = {
@@ -166,29 +155,46 @@ export function generateReleaseEvidence({ e2eReport = "", strict = false, allowM
     supplyChain: {
       format: "CycloneDX",
       webappComponents: webappSbom.components.length,
+      runtimeComponents: runtimeSbom.components.length,
       desktopComponents: desktopSbom.components.length,
     },
     packageVerification: {
       ok: verification.ok,
+      installerSha256: verification.sha256,
+      installerBytes: verification.bytes,
+      appSha256: verification.appSha256,
       secretFindings: verification.secretScan?.findings ?? null,
+      officeMemorial: verification.officeMemorial,
       installerSignature: verification.signature,
       appSignature: verification.appSignature,
       runtimeDependencies: verification.runtimeDependencies,
     },
     windowsE2E: {
-      ok: e2e.ok,
+      ok: gates.windowsE2E,
+      scope: e2e.scope,
+      runningAppSha256: e2e.runningAppSha256,
+      installerSha256: e2e.installerSha256,
+      desktop: e2e.desktop,
+      desktopShortcut: e2e.desktopShortcut,
+      observedSplashTitle: e2e.observedSplashTitle,
+      observedWindowTitle: e2e.observedWindowTitle,
       missing: e2e.missing === true,
       securityHeaders: e2e.securityHeaders,
       hostileHostBlocked: e2e.hostileHostBlocked,
       hostileOriginBlocked: e2e.hostileOriginBlocked,
       singleInstance: e2e.singleInstance,
       deckFormats: e2e.deckFormats,
+      steamReleaseAvailable: e2e.steamReleaseAvailable,
+      downloadedWindowsWorker: e2e.downloadedWindowsWorker,
       backupRoundTrip: e2e.backupRoundTrip,
       runtimeAutoRecovery: e2e.runtimeAutoRecovery,
+      runtimeProcesses: e2e.runtimeProcesses,
       uninstallVerified: e2e.uninstallVerified,
+      removalState: e2e.removalState,
       timings: e2e.timings,
       elapsedSeconds: e2e.elapsedSeconds,
     },
+    distributionSettings: distributionSettings(product, publishUrl),
     commercialGates: gates,
   };
   const evidenceFile = path.join(outputDir, `release-evidence-${version}.json`);
@@ -208,6 +214,7 @@ export function generateReleaseEvidence({ e2eReport = "", strict = false, allowM
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(moduleFile)) {
   try {
     generateReleaseEvidence({
+      output: argumentValue("--output"),
       e2eReport: argumentValue("--e2e-report"),
       strict: process.argv.includes("--strict"),
       allowMissingE2e: process.argv.includes("--allow-missing-e2e"),

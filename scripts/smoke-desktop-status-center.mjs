@@ -8,7 +8,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const unpacked = path.join(root, "desktop", "dist-installer", "win-unpacked");
+const output = process.argv.find(value => value.startsWith("--output="))?.slice("--output=".length);
+const unpacked = path.join(output ? path.resolve(output) : path.join(root, "desktop", "dist-installer"), "win-unpacked");
 const executable = path.join(unpacked, "Vision Engine.exe");
 const expectedVersion = JSON.parse(fs.readFileSync(path.join(root, "desktop", "package.json"), "utf-8")).version;
 const requireFromRuntime = createRequire(path.join(unpacked, "resources", "vision-engine", "webapp", "package.json"));
@@ -137,12 +138,15 @@ try {
     await delay(300);
     const state = await cdp.evaluate(`(() => {
       const buttons = [...document.querySelectorAll("button")];
-      const choice = buttons.find((item) => item.textContent?.includes("PC 앱 준비 확인"));
+      if (document.querySelector(".onb-title")?.textContent === "Vision Engine 시스템 상태센터") {
+        return { entered: true, text: document.body.innerText };
+      }
+      const choice = buttons.find((item) => item.textContent?.includes("구독으로 시작"));
       if (choice) {
         choice.click();
         return { entered: true, text: document.body?.innerText || "" };
       }
-      const opener = buttons.find((item) => item.textContent?.includes("PC 준비"));
+      const opener = buttons.find((item) => item.title.startsWith("시스템 상태센터"));
       if (opener) opener.click();
       return { entered: false, text: document.body?.innerText || "", opened: Boolean(opener) };
     })()`);
@@ -156,13 +160,17 @@ try {
   let snapshot;
   while (Date.now() < uiDeadline) {
     await delay(500);
+    await cdp.evaluate(`(() => {
+      const summary = [...document.querySelectorAll("details > summary")].find(item => item.textContent.includes("추가 연결"));
+      if (summary && !summary.parentElement.open) summary.click();
+    })()`);
     snapshot = { text: await cdp.evaluate("document.body.innerText"), update: updateState };
     const update = updateState;
     if (snapshot.text.includes("Vision Engine 시스템 상태센터")
       && snapshot.text.includes("비밀정보 보호")
       && snapshot.text.includes("기본 AI 실행 방식")
-      && snapshot.text.includes("Claude Code · 총괄")
-      && snapshot.text.includes("Codex · 코딩")
+      && snapshot.text.includes("Claude Code · 목표 구현")
+      && snapshot.text.includes("Codex · 목표 기획·검토")
       && snapshot.text.includes("평문 비밀값 1개를 보호해야 합니다.")
       && update?.currentVersion === expectedVersion) {
       break;
@@ -171,7 +179,7 @@ try {
 
   if (!snapshot?.text?.includes("Vision Engine 시스템 상태센터")) throw new Error(`상태센터 제목이 렌더되지 않았습니다: ${String(snapshot?.text || "").slice(0, 300)}`);
   if (!snapshot.text.includes("비밀정보 보호")) throw new Error("비밀정보 보호 카드가 렌더되지 않았습니다.");
-  if (!snapshot.text.includes("기본 AI 실행 방식") || !snapshot.text.includes("Claude Code · 총괄") || !snapshot.text.includes("Codex · 코딩")) {
+  if (!snapshot.text.includes("기본 AI 실행 방식") || !snapshot.text.includes("Claude Code · 목표 구현") || !snapshot.text.includes("Codex · 목표 기획·검토")) {
     throw new Error("구독 AI 상태 카드가 렌더되지 않았습니다.");
   }
   if (!snapshot.text.includes("평문 비밀값 1개를 보호해야 합니다.")) {

@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { AGENT_MAP } from "../lib/agents";
 import { uiConfirm } from "../lib/dialog";
-import { searchObsidian, type ObsidianSearchHit } from "../lib/obsidian";
+import { searchObsidian, librarianContextBlocks, type ObsidianSearchHit } from "../lib/obsidian";
 import {
   DEFAULT_CONTEXT_POLICY,
+  buildBudgetedContext,
+  fetchMeetingHandoffContext,
+  type BudgetedContext,
   getContextSnapshot,
+  listMeetingHandoffs,
   saveContextPolicy,
   type ContextPolicy,
   type ContextSnapshot,
+  type MeetingHandoffChoice,
 } from "../lib/context";
 import { useVE } from "../store";
 import { Markdown } from "./Markdown";
@@ -44,6 +49,30 @@ export function KnowledgeStudio({ onClose }: { onClose: () => void }) {
   const [contextPolicy, setContextPolicy] = useState<ContextPolicy>(DEFAULT_CONTEXT_POLICY);
   const [contextBusy, setContextBusy] = useState(false);
   const [contextError, setContextError] = useState("");
+  const [meetingChoices, setMeetingChoices] = useState<MeetingHandoffChoice[]>([]);
+  const [meetingError, setMeetingError] = useState("");
+  const pinned = contextPolicy.meetingHandoffs ?? [];
+  const [packetQuery, setPacketQuery] = useState("");
+  const [meetingPreview, setMeetingPreview] = useState<BudgetedContext | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const previewMeetingPacket = async () => {
+    if (!activeProject || previewBusy) return;
+    setPreviewBusy(true);
+    setPreviewError("");
+    setMeetingPreview(null);
+    try {
+      const [handoffs, notes] = await Promise.all([
+        fetchMeetingHandoffContext(activeProject, pinned),
+        packetQuery.trim() ? librarianContextBlocks(packetQuery.trim(), activeProject) : Promise.resolve([]),
+      ]);
+      setMeetingPreview(buildBudgetedContext([...handoffs, ...notes], contextPolicy.budgetTokens));
+    } catch (error) {
+      setPreviewError(error instanceof Error ? error.message : "회의 기억 미리보기를 열지 못했습니다.");
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
   const loadContext = async (rebuild = false) => {
     if (!activeProject || contextBusy) return;
     setContextBusy(true);
@@ -96,6 +125,19 @@ export function KnowledgeStudio({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (activeProject) void loadContext();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProject]);
+
+  useEffect(() => {
+    setMeetingChoices([]);
+    setMeetingError("");
+    if (!activeProject) return;
+    const controller = new AbortController();
+    void listMeetingHandoffs(activeProject, controller.signal).then(items => {
+      if (!controller.signal.aborted) setMeetingChoices(items);
+    }).catch(() => {
+      if (!controller.signal.aborted) setMeetingError("승인한 인계 목록을 읽지 못했습니다.");
+    });
+    return () => controller.abort();
   }, [activeProject]);
 
   const pk = pendingKnowledge;
@@ -188,16 +230,21 @@ export function KnowledgeStudio({ onClose }: { onClose: () => void }) {
 
           <div className="context-policy-row">
             <label>
-              회의 공유 기억 예산
+              회의·목표 공유 기억 예산
               <select
                 value={contextPolicy.budgetTokens}
-                onChange={(e) => setContextPolicy((p) => ({ ...p, budgetTokens: Number(e.target.value) }))}
-                disabled={contextBusy}
+                onChange={(e) => { setMeetingPreview(null); setPreviewError(""); setContextPolicy((p) => ({ ...p, budgetTokens: Number(e.target.value) })); }}
+                disabled={contextBusy || previewBusy}
               >
+                {![400, 800, 1200, 2400, 4000, 6000, 8000].includes(contextPolicy.budgetTokens) &&
+                  <option value={contextPolicy.budgetTokens}>현재 설정 · {contextPolicy.budgetTokens.toLocaleString("ko-KR")} 토큰</option>}
+                <option value={400}>최소 · 400 토큰</option>
+                <option value={800}>간단 · 800 토큰</option>
                 <option value={1200}>절약 · 1,200 토큰</option>
                 <option value={2400}>균형 · 2,400 토큰</option>
                 <option value={4000}>심층 · 4,000 토큰</option>
-                <option value={6000}>최대 · 6,000 토큰</option>
+                <option value={6000}>확장 · 6,000 토큰</option>
+                <option value={8000}>최대 · 8,000 토큰</option>
               </select>
             </label>
             <label className="context-check">
@@ -217,6 +264,47 @@ export function KnowledgeStudio({ onClose }: { onClose: () => void }) {
               Obsidian에 장기 기억 저장
             </label>
           </div>
+
+          <details className="context-preview">
+            <summary>회의에 연결할 승인 인계 {pinned.length}/3</summary>
+            <p className="dim">연결한 승인 항목을 기획 회의 입력으로 사용합니다. 먼저 원문과 공유 범위를 확인하세요.</p>
+            {meetingError && <p role="alert">{meetingError}</p>}
+            {meetingChoices.length === 0 && !meetingError && <p>대화 인계 화면에서 승인한 기록이 여기에 표시됩니다.</p>}
+            {meetingChoices.map(choice => {
+              const selected = pinned.some(entry => entry.id === choice.id && entry.revision === choice.revision);
+              return <label className="context-check" key={choice.id}>
+                <input type="checkbox" checked={selected} disabled={contextBusy || previewBusy || !selected && pinned.length >= 3 && !pinned.some(entry => entry.id === choice.id)}
+                  onChange={event => {
+                    setMeetingPreview(null); setPreviewError("");
+                    const keep = pinned.filter(entry => entry.id !== choice.id);
+                    setContextPolicy({ ...contextPolicy, meetingHandoffs: event.target.checked ? [...keep, { id: choice.id, revision: choice.revision }] : keep });
+                  }} />
+                {choice.title} · 승인 버전 {choice.revision}
+              </label>;
+            })}
+            {pinned.filter(entry => !meetingChoices.some(choice => choice.id === entry.id && choice.revision === entry.revision))
+              .map(entry => <p key={entry.id}>승인 버전 {entry.revision}을 다시 확인하세요.{" "}
+                <button className="btn small" disabled={contextBusy || previewBusy} onClick={() => {
+                  setMeetingPreview(null); setPreviewError("");
+                  setContextPolicy({ ...contextPolicy, meetingHandoffs: pinned.filter(item => item.id !== entry.id) });
+                }}>회의 연결 해제</button>
+              </p>)}
+          </details>
+
+          <details className="context-preview">
+            <summary>인계·Obsidian 미리보기</summary>
+            <label>관련 노트 검색어 <input className="onb-key" value={packetQuery}
+              onChange={event => { setPacketQuery(event.target.value); setMeetingPreview(null); setPreviewError(""); }} disabled={previewBusy} /></label>
+            <button className="btn small" disabled={previewBusy || contextBusy || !activeProject}
+              onClick={() => void previewMeetingPacket()}>{previewBusy ? "준비 중" : "예산 적용 미리보기"}</button>
+            {previewError && <p role="alert">{previewError}</p>}
+            {meetingPreview && <>
+              <p role="status">공유 기억 약 {meetingPreview.usedTokens} 토큰 · 본문 입력 {meetingPreview.sourceTokens} 토큰 추정</p>
+              <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{meetingPreview.text || "현재 선택에 포함할 자료가 없습니다."}</pre>
+              {meetingPreview.omitted.length > 0 && <p>생략한 항목 · {meetingPreview.omitted.join(" / ")}</p>}
+              {meetingPreview.compressed.length > 0 && <p>일부만 포함한 항목 · {meetingPreview.compressed.join(" / ")}</p>}
+            </>}
+          </details>
 
           <div className="context-actions">
             <button className="btn primary small" onClick={() => void applyContextPolicy()} disabled={!activeProject || contextBusy}>

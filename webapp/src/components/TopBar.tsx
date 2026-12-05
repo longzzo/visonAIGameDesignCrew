@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { uiAlert, uiConfirm, uiPrompt } from "../lib/dialog";
 import { estimateCost, fmtUsd, loadGuard, priceFor, saveGuard, type CostGuard } from "../lib/cost";
+import { listProjects } from "../lib/gdd";
 import { gateway } from "../lib/gateway";
 import { isRejection } from "../lib/kit";
 import { useVE } from "../store";
+import { LazyDevTaskPanel } from "./LazyDevTaskPanel";
+import { McpPanel } from "./McpPanel";
 
 /** 사용량·비용 패널 — 토큰/호출/추정 비용 + 비용 가드(10분 호출 한도) 설정 */
 function UsagePanel({ onClose }: { onClose: () => void }) {
@@ -119,6 +123,38 @@ function UsagePanel({ onClose }: { onClose: () => void }) {
 
 export function TopBar() {
   const [usageOpen, setUsageOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
+  const [goalTarget, setGoalTarget] = useState<string | undefined>();
+  const [goalRequest, setGoalRequest] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    let latestRequest = 0;
+    const open = (event: Event) => {
+      const target = (event as CustomEvent).detail;
+      if (!target || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(target.project) || !/^goal-[a-z0-9-]+$/.test(target.id)) return;
+      const request = ++latestRequest;
+      void (async () => {
+        const store = useVE.getState();
+        const projects = store.projects.some(project => project.id === target.project) ? store.projects : await listProjects();
+        if (!mounted || request !== latestRequest) return;
+        if (!projects.some(project => project.id === target.project)) { await uiAlert("결과 열기 실패", "해당 프로젝트가 목록에 없습니다. 삭제 또는 복원 여부를 확인하세요."); return; }
+        await store.setActiveProject(target.project);
+        if (mounted && request === latestRequest && useVE.getState().activeProject === target.project) { setGoalTarget(target.id); setGoalRequest(value => value + 1); setGoalOpen(true); }
+      })().catch(() => void uiAlert("결과 열기 실패", "프로젝트를 열지 못했습니다. 프로젝트 목록을 다시 확인하세요."));
+    };
+    const openMcp = () => setMcpOpen(true);
+    const openBoard = () => { setGoalTarget(undefined); setGoalOpen(true); };
+    window.addEventListener("ve:open-goal-board", openBoard);
+    window.addEventListener("ve:open-goal", open);
+    window.addEventListener("ve:open-mcp", openMcp);
+    return () => {
+      mounted = false;
+      window.removeEventListener("ve:open-goal-board", openBoard);
+      window.removeEventListener("ve:open-goal", open);
+      window.removeEventListener("ve:open-mcp", openMcp);
+    };
+  }, []);
   const {
     projects,
     activeProject,
@@ -164,21 +200,25 @@ export function TopBar() {
   // 시스템 신호등 — 전부 정상 🟢 / 일부 🟡 / 핵심(게이트웨이) 죽음 🔴
   const hItems = health
     ? [
-        { name: "게이트웨이", ok: health.gateway, core: true },
+        { name: health.aiRuntime === "subscription" ? "구독 로그인 연결" : "게이트웨이", ok: health.aiReady ?? health.gateway, core: true },
         { name: "Ollama(로컬 모델)", ok: health.ollama, core: false },
         { name: "SD(아트 인턴)", ok: health.sd, core: false },
         { name: "옵시디안 볼트", ok: health.vault, core: false },
       ]
     : [];
-  const hBad = hItems.filter((i) => !i.ok);
+  const hBad = hItems.filter((i) => !i.ok && (health?.aiRuntime !== "subscription" || i.core));
   const hLight = !health ? "⚪" : hBad.some((i) => i.core) ? "🔴" : hBad.length > 0 ? "🟡" : "🟢";
   const hTitle = !health
     ? "시스템 상태 확인 중…"
     : hBad.length === 0
-      ? "모든 구성요소 정상"
+      ? "기본 실행 준비 완료 · 추가 연결은 선택 사항"
       : `문제: ${hBad.map((i) => i.name).join(", ")} — 클릭하면 게이트웨이 재시작`;
 
   const onHealthClick = async () => {
+    if (health?.aiRuntime === "subscription") {
+      await uiAlert("구독 실행 상태", `${health.aiReady ? "구독 로그인 확인됨" : "시스템 상태센터에서 Claude 또는 ChatGPT 구독에 로그인하세요."}\nOllama·NVIDIA API·OpenClaw는 선택 사항입니다. 실제 응답 성공은 모델 자동 배치 · 실제 실행에서 확인하세요.`);
+      return;
+    }
     if (!health || hBad.length === 0) return;
     if (!health.gateway) {
       const ok = await uiConfirm("게이트웨이가 응답하지 않습니다", {
@@ -223,6 +263,8 @@ export function TopBar() {
     setMobilePanel("work");
   };
 
+  const nameCounts = new Map<string, number>();
+  for (const project of projects) nameCounts.set(project.name, (nameCounts.get(project.name) ?? 0) + 1);
   return (
     <header className="topbar">
       <div className="brand">
@@ -230,10 +272,10 @@ export function TopBar() {
         <span className="brand-name">Vision Engine</span>
       </div>
       <div className="project-ctl" title="게임 프로젝트 전환/관리">
-        <select value={activeProject} onChange={(e) => void setActiveProject(e.target.value)}>
+        <select aria-label="작업 프로젝트" value={activeProject} onChange={(e) => void setActiveProject(e.target.value)}>
           {projects.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.name}
+              {nameCounts.get(p.name)! > 1 ? p.name + " · " + p.id : p.name}
             </option>
           ))}
         </select>
@@ -265,8 +307,14 @@ export function TopBar() {
         </button>
       </nav>
       <div className="topbar-right">
+        <button className="badge" onClick={() => { setGoalTarget(undefined); setGoalOpen(true); }} title="목표 작업판 — 범위 승인·구독 실행·검증·복구·산출물">
+          🎯<span className="lbl"> 목표</span>
+        </button>
         <button className="badge" onClick={() => window.dispatchEvent(new CustomEvent("ve:open-readiness"))} title="시스템 상태센터 — 실행 환경·AI 연결·보안·백업·업데이트 관리">
           ⚙️<span className="lbl"> 시스템</span>
+        </button>
+        <button className="badge" onClick={() => setMcpOpen(true)} title="MCP 허브와 게임 제작 스킬" aria-label="MCP 도구 서버">
+          🔌<span className="lbl"> MCP</span>
         </button>
         <button
           className={`badge approval-badge ${pendingApprovals > 0 ? "hot" : ""}`}
@@ -340,6 +388,8 @@ export function TopBar() {
         </span>
       </div>
       {usageOpen && <UsagePanel onClose={() => setUsageOpen(false)} />}
+      {mcpOpen && createPortal(<McpPanel onClose={() => setMcpOpen(false)} />, document.body)}
+      {goalOpen && <LazyDevTaskPanel agentId="ugp" initialGoal initialGoalId={goalTarget} initialGoalRequest={goalRequest} onClose={() => setGoalOpen(false)} />}
     </header>
   );
 }

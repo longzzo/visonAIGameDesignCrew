@@ -9,3 +9,10 @@ export function reconnect(): Promise<unknown[]>;
 export function isStarted(): boolean;
 export function readUnityDir(): string | null;
 export function setUnityDir(dir: string): { dir: string; exists: boolean };
+export function acquireServerSession(server: string, owner: string): {
+  binding: { command: string; args: string[]; argsFix: Record<string, string>; tools: { name: string; description: string; inputSchema: unknown }[] };
+  resources(): Promise<{ name: string; uri: string }[]>;
+  read(uri: string): Promise<unknown>;
+  call(name: string, args: Record<string, unknown>): Promise<unknown>;
+  release(): void;
+};

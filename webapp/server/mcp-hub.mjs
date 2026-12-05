@@ -10,13 +10,16 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = process.env.VE_REPO_ROOT ? path.resolve(process.env.VE_REPO_ROOT) : path.resolve(__dirname, "..", "..");
 const DATA_ROOT = process.env.VE_DATA_ROOT ? path.resolve(process.env.VE_DATA_ROOT) : REPO;
-const MCP_CONFIG = path.join(REPO, "config", "mcp.json");
+const MCP_CONFIG = process.env.VE_MCP_CONFIG ? path.resolve(process.env.VE_MCP_CONFIG) : path.join(REPO, "config", "mcp.json");
 const UNITY_CONFIG = path.join(DATA_ROOT, "config", "unity.local.json"); // 사용자별, gitignore
 const PROJECTS_DIR = path.join(DATA_ROOT, "workspace", "projects");
 
 /** id → { def, status, client, transport, tools, error } */
 const conns = new Map();
+const sessionLocks = new Map();
+const activeCalls = new Map();
 let started = false;
+let starting = null;
 
 function readConfig() {
   try {
@@ -38,6 +41,7 @@ export function readUnityDir() {
 
 /** 유니티 프로젝트 경로 저장 (빈 값이면 해제) */
 export function setUnityDir(dir) {
+  if (sessionLocks.size || activeCalls.size || starting) throw new Error("목표 검증·도구 실행 또는 연결 준비 중에는 Unity 연결 경로를 변경할 수 없습니다.");
   const d = String(dir ?? "").trim();
   fs.mkdirSync(path.dirname(UNITY_CONFIG), { recursive: true });
   let current = {};
@@ -119,16 +123,17 @@ async function connectOne(def, ctx) {
       /* noop */
     }
   }
-  const rec = { def, status: "connecting", tools: [], error: null, client: null };
+  const rec = { def, status: "connecting", tools: [], error: null, client: null, resolvedArgs: resolveArgs(def.args, ctx) };
   conns.set(def.id, rec);
+  let transport, client;
   try {
-    const transport = new StdioClientTransport({
+    transport = new StdioClientTransport({
       command: def.command,
-      args: resolveArgs(def.args, ctx),
+      args: rec.resolvedArgs,
       env: { ...process.env, ...(def.env ?? {}) },
       stderr: "ignore",
     });
-    const client = new Client({ name: "vision-engine", version: "2.1.0" }, { capabilities: {} });
+    client = new Client({ name: "vision-engine", version: "2.1.0" }, { capabilities: {} });
     await client.connect(transport);
     const { tools } = await client.listTools();
     rec.client = client;
@@ -147,6 +152,9 @@ async function connectOne(def, ctx) {
     );
     rec.status = "ready";
   } catch (e) {
+    try { await client?.close(); } catch { /* 연결 실패 후 정리 */ }
+    try { await transport?.close(); } catch { /* 이미 닫힌 전송 */ }
+    rec.client = null; rec.transport = null; rec.tools = [];
     rec.status = "error";
     rec.error = String(e?.message ?? e).slice(0, 300);
   }
@@ -176,6 +184,13 @@ export async function ensureCurrentProject() {
 
 /** 등록된 enabled 서버 전체 (재)연결 */
 export async function startHub() {
+  if (sessionLocks.size || activeCalls.size) throw new Error("목표 검증·도구 실행 중에는 MCP 연결을 재시작할 수 없습니다.");
+  if (starting) return starting;
+  starting = connectConfiguredServers();
+  try { return await starting; } finally { starting = null; }
+}
+
+async function connectConfiguredServers() {
   started = true;
   const cfg = readConfig();
   const servers = effectiveServers();
@@ -184,6 +199,12 @@ export async function startHub() {
   // {{PROJECT}} = kit의 부모(= workspace/projects/<id>). kit이 REPO 폴백이면 그대로 REPO.
   const ctx = { kit, project: kit === REPO ? REPO : path.dirname(kit), unity: readUnityDir() || cfg.unityDir || REPO };
   const enabled = servers.filter((s) => s.enabled);
+  const enabledIds = new Set(enabled.map(def => def.id));
+  for (const [id, rec] of conns) if (!enabledIds.has(id)) {
+    try { await rec.client?.close(); } catch { /* 종료된 연결 */ }
+    try { await rec.transport?.close(); } catch { /* 종료된 전송 */ }
+    conns.delete(id);
+  }
   await Promise.all(enabled.map((def) => connectOne(def, ctx)));
   // 비활성 서버도 목록엔 노출 (UI에서 상태 표시)
   for (const def of servers) {
@@ -196,18 +217,16 @@ export async function startHub() {
 
 export function statusList() {
   const servers = effectiveServers();
-  const known = new Set(servers.map((s) => s.id));
-  // config에서 사라진 연결은 정리
-  for (const id of [...conns.keys()]) if (!known.has(id)) conns.delete(id);
+  // 실제 종료는 startHub가 수행한다. 조회에서 핸들을 지우면 종료할 수 없게 된다.
   return servers.map((def) => {
     const rec = conns.get(def.id);
     return {
       id: def.id,
       label: def.label ?? def.id,
       enabled: !!def.enabled,
-      status: rec?.status ?? (def.enabled ? "pending" : "disabled"),
+      status: !def.enabled ? "disabled" : rec?.status ?? "pending",
       error: rec?.error ?? null,
-      tools: rec?.tools ?? [],
+      tools: def.enabled ? rec?.tools ?? [] : [],
       hiddenTools: rec?.hiddenTools ?? 0,
     };
   });
@@ -216,8 +235,10 @@ export function statusList() {
 /** 전체 도구 목록 (프로바이더 function-calling용) — ready 서버만 */
 export function allTools() {
   const out = [];
+  const definitions = effectiveServers();
   for (const rec of conns.values()) {
-    if (rec.status !== "ready") continue;
+    const current = definitions.find(def => def.id === rec.def.id);
+    if (rec.status !== "ready" || !current?.enabled || JSON.stringify(current) !== JSON.stringify(rec.def)) continue;
     for (const t of rec.tools) {
       out.push({ server: rec.def.id, name: t.name, description: t.description, inputSchema: t.inputSchema });
     }
@@ -240,10 +261,10 @@ export function serversForAgent(agentId) {
   if (Array.isArray(a)) return new Set(a);
   const d = cfg.assignments && cfg.assignments._default;
   if (Array.isArray(d)) return new Set(d);
-  return null; // _default도 없을 때만 전체 허용(구버전 설정 호환)
+  return new Set(); // 배정 정보가 없으면 임의 도구 권한을 주지 않는다.
 }
 
-/** 에이전트별 도구 목록 — assignments에 배정된 서버의 도구만 (없으면 allTools) */
+/** 에이전트별 도구 목록 — 배정·기본 배정이 모두 없으면 권한 없음. */
 export function toolsForAgent(agentId) {
   const allow = serversForAgent(agentId);
   if (!allow) return allTools();
@@ -262,20 +283,54 @@ export function assignmentsByServer() {
 }
 
 export async function callTool(server, name, args) {
+  if (starting) throw new Error("MCP 연결 준비 중입니다.");
+  if (sessionLocks.has(server)) throw new Error("이 MCP 연결은 다른 작업이 사용 중입니다.");
   const rec = conns.get(server);
   if (!rec || rec.status !== "ready" || !rec.client) throw new Error(`MCP 서버 미연결: ${server}`);
+  const definition = effectiveServers().find(def => def.id === server);
+  if (!definition?.enabled || JSON.stringify(definition) !== JSON.stringify(rec.def)) throw new Error("MCP 설정이 변경되거나 연결이 비활성화되었습니다. 재연결하세요.");
   // 목록에서 감춘 도구를 이름으로 직접 호출하는 것까지 막는다
   if (!toolAllowed(rec.def, name)) throw new Error(`이 서버에서 차단된 도구입니다: ${server}__${name}`);
-  // argsFix로 지정한 인자는 모델이 뭘 넣든 덮어쓴다.
-  // (실측 2026-08-12: mcp-server-git은 --repository를 기본값으로 안 쓰고 매 호출 repo_path를 받는다.
-  //  모델이 kit 폴더를 찍어 넣고 "kit은 git 저장소가 아니다"라는 틀린 결론을 냈다.)
-  const fixed = { ...(args ?? {}), ...(rec.argsFix ?? {}) };
-  const res = await rec.client.callTool({ name, arguments: fixed });
-  // content 배열 → 텍스트로 평탄화
-  const text = (res.content ?? [])
-    .map((c) => (c.type === "text" ? c.text : `[${c.type}]`))
-    .join("\n");
-  return { isError: !!res.isError, text: text.slice(0, 20000) };
+  const { acquireMcpExecution } = await import("./mcp-execution.mjs");
+  const session = await acquireMcpExecution([server], { type: "manual-mcp" });
+  try { return await session.call(server, name, args); } finally { session.release(); }
+}
+
+/** 호스트 검증 전용 연결. 동일 세션의 대상 변경·일반 도구 호출을 차단한다. */
+export function acquireServerSession(server, owner) {
+  if (starting) throw new Error("MCP 연결 준비 중입니다. 연결이 완료된 후 다시 시도하세요.");
+  const rec = conns.get(server);
+  if (!rec || rec.status !== "ready" || !rec.client) throw new Error(`MCP 서버 미연결: ${server}. MCP 패널에서 기존 Unity 연결을 확인하세요.`);
+  if (sessionLocks.has(server)) throw new Error("다른 작업이 MCP 연결을 사용 중입니다.");
+  if (activeCalls.has(server)) throw new Error("이 MCP 연결에서 일반 도구가 실행 중입니다. 종료를 기다리세요.");
+  const token = Symbol(owner);
+  sessionLocks.set(server, token);
+  const check = () => {
+    const definition = effectiveServers().find(def => def.id === server);
+    if (sessionLocks.get(server) !== token || conns.get(server) !== rec || !definition?.enabled || JSON.stringify(definition) !== JSON.stringify(rec.def)) throw new Error("검증 중 MCP 연결이 변경되었습니다.");
+  };
+  return {
+    binding: { command: rec.def.command, args: [...(rec.resolvedArgs || [])], argsFix: { ...(rec.argsFix || {}) }, tools: rec.tools.map(tool => ({ ...tool })) },
+    async resources() {
+      check();
+      const resources = []; let cursor;
+      for (let i = 0; i < 20; i++) {
+        const page = await rec.client.listResources(cursor ? { cursor } : {});
+        resources.push(...page.resources); cursor = page.nextCursor;
+        if (!cursor) return resources;
+      }
+      throw new Error("Unity 리소스 목록이 너무 큽니다.");
+    },
+    async read(uri) { check(); return rec.client.readResource({ uri }); },
+    async call(name, args) {
+      check();
+      if (!rec.tools.some(tool => tool.name === name) || !toolAllowed(rec.def, name)) throw new Error(`Unity 검증 도구가 없습니다: ${name}`);
+      activeCalls.set(server, (activeCalls.get(server) || 0) + 1);
+      try { return await rec.client.callTool({ name, arguments: args }, undefined, { timeout: 180_000 }); }
+      finally { const count = activeCalls.get(server) - 1; if (count) activeCalls.set(server, count); else activeCalls.delete(server); }
+    },
+    release() { if (sessionLocks.get(server) === token) sessionLocks.delete(server); },
+  };
 }
 
 export async function reconnect() {

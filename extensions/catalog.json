@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "status": "design_only",
+  "reviewedAt": "2026-12-04",
+  "adapters": [
+    {
+      "id": "aseprite-export",
+      "enabled": false,
+      "runtimeImplemented": false,
+      "capabilities": ["sprite-sheet-export"],
+      "proposedBaseline": "사용자 소유 Aseprite 1.3 계열의 정확한 버전을 선택한 뒤 검증",
+      "verifiedVersions": [],
+      "installation": "사용자가 설치한 실행 파일 경로 지정. 바이너리 재배포 없음.",
+      "licenseReview": "EULA 및 FAQ 검토. 제작물의 상업 이용과 프로그램 재배포를 구분.",
+      "sources": ["https://www.aseprite.org/docs/cli/", "https://www.aseprite.org/faq/", "https://github.com/aseprite/aseprite/blob/main/EULA.txt"]
+    },
+    {
+      "id": "blender-export",
+      "enabled": false,
+      "runtimeImplemented": false,
+      "capabilities": ["mesh-export"],
+      "proposedBaseline": "Blender 5.2 LTS 또는 5.3 안정판. 실제 시험에서 하나의 정확한 버전을 고정",
+      "verifiedVersions": [],
+      "installation": "기존 설치본 우선. 새 설치·애드온은 사용자 선택 후 별도 진행.",
+      "licenseReview": "Blender 바이너리 GPL 및 bpy 스크립트 배포 조건을 별도 검토. 입력 에셋 권리도 별도 기록.",
+      "sources": ["https://www.blender.org/releases/", "https://www.blender.org/about/license/"]
+    },
+    {
+      "id": "local-image-to-3d",
+      "enabled": false,
+      "runtimeImplemented": false,
+      "capabilities": ["image-to-mesh"],
+      "proposedBaseline": "TripoSR를 첫 호환성 평가 후보로만 지정. 저장소 커밋·가중치 리비전 미선택",
+      "verifiedVersions": [],
+      "installation": "별도 Python 환경·PyTorch/CUDA·가중치 설치/다운로드 및 GPU 사용 승인 필요.",
+      "licenseReview": "공식 저장소는 코드·사전학습 모델 MIT로 안내. 선택한 리비전과 각 종속성·입력 권리를 다시 확인.",
+      "sources": ["https://github.com/VAST-AI-Research/TripoSR", "https://raw.githubusercontent.com/VAST-AI-Research/TripoSR/main/README.md"]
+    },
+    {
+      "id": "unity-cli",
+      "enabled": false,
+      "runtimeImplemented": false,
+      "capabilities": ["unity-tests", "unity-game-view"],
+      "proposedBaseline": "Unity CLI 1.1.0 공식 릴리스 기준 설계. 대상 Editor와 Pipeline 버전 조합 검증 필요",
+      "verifiedVersions": [],
+      "installation": "CLI·Pipeline 설치는 별도 단계다. 새 샌드박스에만 연결해 Coplay 결과와 비교한다.",
+      "licenseReview": "Unity 도구·Editor·Pipeline 각 약관/패키지 라이선스 확인. 사용자 직접 로그인·약관 확인.",
+      "sources": ["https://docs.unity.com/en-us/unity-cli/release-notes/2026/november", "https://docs.unity.com/en-us/unity-cli/replace-mcp-server-unity-cli", "https://docs.unity.com/en-us/unity-cli/unity-pipeline/unity-pipeline-package"]
+    }
+  ]
+}

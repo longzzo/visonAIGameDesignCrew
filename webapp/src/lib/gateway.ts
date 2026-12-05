@@ -4,6 +4,8 @@
 import { loadGuard } from "./cost";
 import { skillDirective } from "./growth";
 import { tempDirective } from "./tuning";
+import type { SimpleTaskKind } from "../../shared/simple-routing.mjs";
+import type { ChatFileSelection } from "../../shared/chat-files";
 
 export type EventFrame = { type: "event"; event: string; payload?: any; seq?: number };
 export type ConnStatus = "idle" | "connecting" | "connected" | "error" | "closed";
@@ -16,6 +18,9 @@ export interface RunUsage {
 
 export interface RunResult {
   text: string;
+  responseModel?: string;
+  responseProvider?: string;
+  requestCounts?: { calls: number; subscriptionCalls: number; failedCalls?: number };
   usage?: RunUsage;
   raw?: any;
 }
@@ -133,7 +138,17 @@ export class GatewayClient {
       .join("\n\n")
       .trim();
     const usage: RunUsage | undefined = root?.meta?.agentMeta?.usage ?? undefined;
-    return { text, usage, raw: payload };
+    const observed = root?.meta?.agentMeta?.actualModel;
+    const responseModel = typeof observed === "string" && observed.trim() ? observed.trim() : undefined;
+    const provider = root?.meta?.agentMeta?.execution?.provider;
+    const responseProvider = typeof provider === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(provider) ? provider : undefined;
+    const counts = root?.meta?.agentMeta?.execution?.requestCounts;
+    const requestCounts = counts && Number.isSafeInteger(counts.calls) && Number.isSafeInteger(counts.subscriptionCalls)
+      && counts.calls >= 1 && counts.subscriptionCalls >= 0 && counts.subscriptionCalls <= counts.calls
+      ? { calls: counts.calls, subscriptionCalls: counts.subscriptionCalls,
+          failedCalls: Number.isSafeInteger(counts.failedCalls) && counts.failedCalls >= 0 && counts.failedCalls < counts.calls
+            ? counts.failedCalls : undefined } : undefined;
+    return { text, usage, responseModel, responseProvider, requestCounts, raw: payload };
   }
 
   /**
@@ -172,12 +187,17 @@ export class GatewayClient {
     input: string,
     sessionSuffix: string,
     signal?: AbortSignal,
-    model?: string
+    model?: string,
+    simpleKind?: SimpleTaskKind,
+    attachments?: ChatFileSelection,
+    publicEvaluation = false,
   ): Promise<RunResult> {
     this.checkCostGuard();
     this.callTimes.push(Date.now());
     // 창의성(온도) 튜닝 + 자가 학습 요령(스킬) — 모든 작업 프롬프트 앞에 주입
-    input = tempDirective(agentId) + skillDirective(agentId) + input;
+    const allowEvaluation = publicEvaluation && !!simpleKind && !attachments && !model;
+    if (publicEvaluation && !allowEvaluation) throw new Error("[AI_PAUSED] 평가 재시도는 첨부 없는 단순 텍스트에만 사용할 수 있습니다.");
+    if (!allowEvaluation) input = tempDirective(agentId) + skillDirective(agentId) + input;
     const r = await fetch("/api/agent", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -189,6 +209,8 @@ export class GatewayClient {
         sessionKey: `agent:${agentId}:${sessionSuffix}`,
         // 이 호출만 다른 모델로 (예: 발표 생성 = gpt-oss-120b). 없으면 에이전트 기본.
         ...(model ? { model } : {}),
+        ...(simpleKind && !model ? { routing: { taskKind: simpleKind, ...(allowEvaluation && { nvidiaEvaluation: true, evaluationRetry: true }) } } : {}),
+        ...(attachments ? { attachments } : {}),
       }),
     });
     const j = await r.json().catch(() => null);
@@ -215,9 +237,12 @@ export class GatewayClient {
   async sendChat(
     agentId: string,
     text: string,
-    sessionSuffix: string
+    sessionSuffix: string,
+    simpleKind?: SimpleTaskKind,
+    attachments?: ChatFileSelection,
+    publicEvaluation = false,
   ): Promise<{ streamed: boolean; result?: RunResult }> {
-    const result = await this.runAgent(agentId, text, sessionSuffix);
+    const result = await this.runAgent(agentId, text, sessionSuffix, undefined, undefined, simpleKind, attachments, publicEvaluation);
     return { streamed: false, result };
   }
 

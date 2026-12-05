@@ -41,17 +41,17 @@
 <body>
   <div class="card">
     <h1>🏢 Vision Engine 서버 연결</h1>
-    <div class="sub">이 컴퓨터에서 열 서버의 주소를 입력하세요. 서버 PC(노트북)에서 <code>VisionEngine-Start.bat</code>이 켜져 있어야 합니다.</div>
+    <div class="sub">이 PC의 설치형 앱을 쓰려면 주소를 비우고 <b>저장하고 접속</b>을 누르세요. 앱이 로컬 Studio를 찾아 열거나 시작합니다.</div>
     <div class="msg" id="msg"></div>
     <label for="url">서버 주소</label>
-    <input id="url" placeholder="예: http://100.114.32.46:5199 (서버 PC의 Tailscale 주소)" spellcheck="false" />
+    <input id="url" placeholder="다른 PC에 연결할 때만 서버 주소 입력" spellcheck="false" />
     <div class="row">
       <button id="test">🔌 연결 테스트</button>
       <button id="save" class="primary">저장하고 접속</button>
     </div>
-    <div class="status" id="status"></div>
+    <div class="status" id="status" role="status"></div>
     <div class="hint">
-      · 같은 PC에서 서버를 직접 돌릴 거면 비워두고 저장하세요 (자동으로 로컬 서버를 찾거나 띄웁니다)<br />
+      · 다른 PC에 연결하려면 해당 PC에서 Studio 서버를 실행하고 표시된 주소를 입력하세요.<br />
       · 다른 PC 접속은 두 컴퓨터 모두 <b>Tailscale</b>에 로그인돼 있으면 가장 간단합니다<br />
       · 서버 주소는 서버 PC 런처 창에 표시됩니다 (<code>http://100.x.x.x:5199</code>)
     </div>
@@ -63,21 +63,48 @@
       $("msg").textContent = params.get("msg");
       $("msg").style.display = "block";
     }
+    let generation = 0;
+    function showStatus(text, state = "") {
+      $("status").textContent = text;
+      $("status").className = state ? "status " + state : "status";
+    }
     window.veDesktop.getConfig().then((cfg) => {
-      if (cfg.serverUrl) $("url").value = cfg.serverUrl;
+      if (generation === 0 && cfg.serverUrl) $("url").value = cfg.serverUrl;
+    });
+    $("url").addEventListener("input", () => {
+      generation++;
+      showStatus("");
     });
     $("test").addEventListener("click", async () => {
+      const attempt = ++generation;
       const url = $("url").value.trim();
-      if (!url) { $("status").textContent = "주소를 입력하세요 (로컬 모드는 테스트 없이 저장)"; return; }
-      $("status").textContent = "테스트 중…";
-      $("status").className = "status";
-      const ok = await window.veDesktop.test(url);
-      $("status").textContent = ok ? "✅ 연결 성공 — 저장하고 접속하세요" : "❌ 연결 실패 — 주소·서버 상태·Tailscale을 확인하세요";
-      $("status").className = "status " + (ok ? "ok" : "bad");
+      showStatus("테스트 중…");
+      try {
+        const info = await window.veDesktop.connectionInfo(url);
+        if (attempt !== generation) return;
+        if (!info.connected) {
+          showStatus("데스크톱 앱 v" + info.appVersion + " · Studio 응답을 확인하지 못했습니다. 서버 주소와 포트를 확인하세요.", "bad");
+          return;
+        }
+        const mismatch = info.studioVersion && info.studioVersion !== info.appVersion;
+        const versions = "데스크톱 앱 v" + info.appVersion + " · Studio 서버 " + (info.studioVersion ? "v" + info.studioVersion : "버전 정보 없음");
+        showStatus("연결 성공 · " + versions + (mismatch ? " · 앱과 서버의 버전이 다릅니다." : ""), mismatch ? "bad" : "ok");
+      } catch {
+        if (attempt === generation) showStatus("연결 테스트를 마치지 못했습니다. 다시 시도하세요.", "bad");
+      }
     });
-    $("save").addEventListener("click", () => {
-      $("status").textContent = "접속 중…";
-      window.veDesktop.save($("url").value.trim());
+    $("save").addEventListener("click", async () => {
+      generation++;
+      const url = $("url").value.trim();
+      for (const id of ["url", "test", "save"]) $(id).disabled = true;
+      showStatus("접속 중…");
+      try {
+        await window.veDesktop.save(url);
+      } catch {
+        showStatus("주소를 저장하고 연결하지 못했습니다. 다시 시도하세요.", "bad");
+      } finally {
+        for (const id of ["url", "test", "save"]) $(id).disabled = false;
+      }
     });
     $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") $("save").click(); });
   </script>

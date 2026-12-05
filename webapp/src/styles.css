@@ -1714,9 +1714,9 @@ button { font-family: inherit; }
   font-style: normal; background: var(--accent); color: #fff; border-radius: 999px;
   font-size: 9.5px; padding: 0 5px; margin-left: 2px;
 }
-.os-actions { display: flex; gap: 4px; align-items: center; padding: 5px 8px; flex-wrap: wrap; justify-content: flex-end; }
+.os-actions { display: flex; gap: 4px; align-items: center; padding: 5px 8px; flex-wrap: wrap; justify-content: safe flex-end; }
 /* 2D 헤더에 인라인으로 놓일 때 — 남는 가로폭을 채우며 오른쪽 정렬 */
-.office-header .os-actions { margin-left: auto; }
+.office-header .os-actions { margin-left: auto; max-width: 100%; flex-wrap: wrap; justify-content: flex-start; }
 .os-abtn {
   background: transparent; border: none; color: #c3cbdb; border-radius: 8px;
   padding: 6px 9px; cursor: pointer; font-size: 12.5px; font-weight: 600; white-space: nowrap;
@@ -2331,13 +2331,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   max-width: calc(58% - 5px); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
   padding: 6px; border-radius: 14px;
 }
-.os-zones::-webkit-scrollbar, .os-actions::-webkit-scrollbar { display: none; }
+.os-zones::-webkit-scrollbar { display: none; }
 .os-zone { min-height: 34px; padding: 7px 12px; font-size: 12.5px; color: #d4dbea; }
 .os-zone.on { background: linear-gradient(135deg, rgba(139,124,246,.34), rgba(96,165,250,.18)); }
 .os-actions {
-  max-width: calc(42% - 5px); flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; border-radius: 14px;
+  scrollbar-width: thin; max-width: calc(42% - 5px); flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; border-radius: 14px;
 }
-.os-abtn { min-width: 34px; min-height: 34px; padding: 7px 9px; color: #d5dceb; font-size: 13px; }
+.os-abtn { flex: none; min-width: 34px; min-height: 34px; padding: 7px 9px; color: #d5dceb; font-size: 13px; }
 .os-abtn.unity-entry { color: #e7e2ff; background: rgba(139,124,246,.18); }
 .os-abtn.unity-entry:hover { background: rgba(139,124,246,.3); }
 
@@ -2442,4 +2442,48 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .unity-workspace .devtask-control-column { flex: 0 0 auto; min-height: 48vh; border-right: 0; border-bottom: 1px solid var(--border); }
   .unity-preview-pane { min-height: 70vh; }
   .unity-paths label { grid-template-columns: 1fr; }
+}
+
+figure svg.pointer-events-none.absolute.inset-0.h-full.w-full {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.max-h-96.min-w-0.overflow-auto {
+  max-height: 24rem;
+  min-width: 0;
+  overflow: auto;
+  contain: inline-size;
+}
+
+svg.block.touch-none.cursor-ew-resize {
+  display: block;
+  touch-action: none;
+  cursor: ew-resize;
+}
+
+svg.block.max-w-none { max-width: none; }
+
+[data-frame-zoom].grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+}
+[data-frame-zoom] > figure { margin: 0; min-width: 0; }
+[data-frame-zoom] button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: crosshair;
+}
+[data-frame-zoom] button > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 20rem;
 }

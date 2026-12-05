@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { GddChoice } from "../../shared/gdd-edit";
 import { AGENTS, AGENT_MAP } from "../lib/agents";
 import { uiConfirm } from "../lib/dialog";
-import { downloadReport } from "../lib/reports";
+import { readGddDraft } from "../lib/gdd";
+import { reportMatches, downloadReport } from "../lib/reports";
 import { useVE } from "../store";
 import { Markdown } from "./Markdown";
 import { ReportVerifyFlow } from "./ReportVerifyFlow";
@@ -14,13 +16,20 @@ function fmtTs(ts: number): string {
 /** full = 📄 GDD 탭(메인 영역) 모드 — 접기 없이 항상 펼침, 전폭 렌더 */
 export function GddPanel({ full = false }: { full?: boolean } = {}) {
   const {
+    activeProject,
     gdd,
     gddMtime,
+    gddRevision,
     gddEditing,
     gddDraft,
+    gddEditBase,
+    gddEditConflict,
+    gddError,
+    gddNotice,
     gddSaving,
     setGddEditing,
     setGddDraft,
+    discardGddDraft,
     saveGddDraft,
     loadGdd,
     reflectToGdd,
@@ -41,6 +50,10 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
     cards,
     openDocViewer,
   } = useVE();
+  const [choices, setChoices] = useState<Record<string, GddChoice>>({});
+  useEffect(() => { setChoices({}); }, [gddEditConflict]);
+  const unresolved = gddEditConflict?.items.some(item => !choices[item.key]);
+  const hasDraft = useMemo(() => !gddEditing && !!readGddDraft(activeProject), [activeProject, gddEditing]);
   const [dragOver, setDragOver] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [showReports, setShowReports] = useState(false);
@@ -89,7 +102,8 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
       confirmLabel: "⏪ 복원",
     }).then((ok) => {
       if (ok) {
-        void restoreGdd(ts);
+        if (useVE.getState().activeProject !== activeProject) return;
+        void restoreGdd(ts, gddRevision);
         setShowVersions(false);
       }
     });
@@ -139,6 +153,11 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
           </div>
         </div>
         <div className="gdd-tools">
+          {!gddEditing && <button type="button" className="btn tiny"
+            onClick={() => openDocViewer("reports")}
+            title="현재 프로젝트의 보고서함 열기">
+            보고서함{reports.length > 0 ? ` (${reports.length})` : ""}
+          </button>}
           {!gddEditing && !full && (
             <button
               className={`btn tiny ${collapsed ? "primary" : ""}`}
@@ -150,12 +169,18 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
           )}
           {gddEditing ? (
             <>
-              <button className="btn tiny primary" disabled={gddSaving} onClick={() => void saveGddDraft()}>
-                {gddSaving ? "저장 중…" : "💾 저장"}
+              <button className="btn tiny primary" disabled={gddSaving || unresolved} onClick={() => void saveGddDraft(gddEditConflict ? { revision: gddEditConflict.revision, choices } : undefined)}>
+                {gddSaving ? "저장 중…" : gddEditConflict?.items.length ? "선택한 내용 저장" : "💾 저장"}
               </button>
-              <button className="btn tiny" onClick={() => setGddEditing(false)}>
-                취소
+              <button className="btn tiny" disabled={gddSaving} onClick={() => setGddEditing(false)}>
+                편집 닫기
               </button>
+              {gddDraft !== gddEditBase && <button className="btn tiny" disabled={gddSaving} onClick={() => void uiConfirm("저장하지 않은 초안을 지울까요?", {
+                message: "이 탭의 초안을 지웁니다. 팀이 함께 보는 기획서는 보존됩니다.", confirmLabel: "초안 버리기", danger: true,
+              }).then(confirmed => {
+                const state = useVE.getState();
+                if (confirmed && state.activeProject === activeProject && state.gddDraft === gddDraft) discardGddDraft();
+              })}>초안 버리기</button>}
             </>
           ) : (
             !collapsed && (
@@ -167,21 +192,14 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
                 >
                   ⛶ 크게
                 </button>
-                <button
-                  className="btn tiny"
-                  onClick={() => openDocViewer("reports")}
-                  title={`보고서함 (${reports.length}건) — 전체화면으로 열기`}
-                >
-                  📋{reports.length > 0 ? ` ${reports.length}` : ""}
-                </button>
                 <button className="btn tiny" onClick={() => openDocViewer("art")} title="아트 보관함 — 생성된 컨셉 아트">
                   🖼️
                 </button>
                 <button className={`btn tiny ${showVersions ? "primary" : ""}`} onClick={toggleVersions} title="버전 히스토리">
                   🕘
                 </button>
-                <button className="btn tiny" onClick={() => setGddEditing(true)} disabled={!!gddPreview || !!reportPreview}>
-                  ✏️ 편집
+                <button className="btn tiny" onClick={() => setGddEditing(true)} disabled={!!gddPreview || !!reportPreview || !gddRevision}>
+                  {hasDraft ? "✏️ 초안 이어서 편집" : "✏️ 편집"}
                 </button>
                 <button className="btn tiny" onClick={() => void loadGdd()} title="파일에서 다시 읽기">
                   🔄
@@ -197,6 +215,9 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
           팀이 작성하는 기획서입니다 · <b>⛶ 크게</b>로 넓게 읽기 · <b>✏️</b> 직접 편집 · 대화 결과를 드래그해 반영
         </div>
       )}
+      {!collapsed && gddNotice && <div className="gdd-legend" role="status">{gddNotice}</div>}
+      {!collapsed && gddEditing && gdd !== gddEditBase && <div className="gdd-legend dim" role="status">다른 저장이 들어왔습니다. 저장할 때 두 버전을 대조합니다.</div>}
+      {!collapsed && gddError && <div className="preview-banner" role="alert">{gddError}</div>}
 
       {/* 작업 중 실시간 텍스트 창 — 지금 쓰고 있는 내용을 GDD 위에서 바로 읽는다 (접어도 보임) */}
       {runningAgents.length > 0 && (
@@ -234,24 +255,18 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
               className="list-search"
               value={reportQuery}
               onChange={(e) => setReportQuery(e.target.value)}
-              placeholder="🔎 보고서 검색 (제목·작성자)"
+              placeholder="🔎 보고서 검색 (제목·번호·에셋 ID·버전·작성자)"
             />
           )}
           {reports
-            .filter((r) => {
-              if (!reportQuery.trim()) return true;
-              const q = reportQuery.trim().toLowerCase();
-              return (
-                r.title.toLowerCase().includes(q) ||
-                (AGENT_MAP[r.agent]?.name ?? r.agent).toLowerCase().includes(q)
-              );
-            })
+            .filter(r => reportMatches(r, reportQuery, AGENT_MAP[r.agent]?.name, activeProject))
             .map((r) => {
             const a = AGENT_MAP[r.agent];
+            const ref = r.assetReview ?? r.assetComparison;
             return (
               <div key={r.ts} className={`version-item ${reportPreview?.ts === r.ts ? "active" : ""}`}>
                 <button className="version-time" onClick={() => void openReport(r.ts)} title="이 보고서 열기">
-                  {a?.emoji ?? "📋"} {r.title} <span className="dim">({fmtTs(r.ts)} · {(r.size / 1000).toFixed(1)}천자)</span>
+                  {a?.emoji ?? "📋"} {r.title} {ref && <small className="dim">{ref.id} · 대장 v{ref.revision}</small>} <span className="dim">({fmtTs(r.ts)} · {(r.size / 1000).toFixed(1)}천자)</span>
                 </button>
                 <button
                   className="btn tiny"
@@ -326,7 +341,21 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
       </div>
 
       {gddEditing ? (
-        <textarea className="gdd-editor" value={gddDraft} onChange={(e) => setGddDraft(e.target.value)} spellCheck={false} />
+        gddEditConflict?.items.length ? <section className="gdd-content md" aria-label="기획서 충돌 비교">
+          <button type="button" className="btn small" disabled={gddSaving} onClick={() => setGddDraft(gddDraft)}>초안 다시 편집</button>
+          {gddEditConflict.items.map(item => <fieldset key={item.key}>
+            <legend>{item.title}</legend>
+            <details><summary>편집을 시작한 버전</summary><pre>{item.base || "(비어 있음)"}</pre></details>
+            <details open><summary>최신 저장본</summary><pre>{item.saved || "(비어 있음)"}</pre></details>
+            <details open><summary>내 편집본</summary><pre>{item.mine || "(비어 있음)"}</pre></details>
+            <label>적용할 내용 <select className="model-select" aria-label={`${item.title} 적용할 내용`} value={choices[item.key] ?? ""} disabled={gddSaving}
+              onChange={event => setChoices(previous => ({ ...previous, [item.key]: event.target.value as GddChoice }))}>
+              <option value="">선택하세요</option>
+              <option value="saved">최신 저장본</option>
+              <option value="mine">내 편집본</option>
+            </select></label>
+          </fieldset>)}
+        </section> : <textarea className="gdd-editor" aria-label="마스터 GDD 편집" disabled={gddSaving} value={gddDraft} onChange={(e) => setGddDraft(e.target.value)} spellCheck={false} />
       ) : (
         <div className="gdd-content">
           <Markdown

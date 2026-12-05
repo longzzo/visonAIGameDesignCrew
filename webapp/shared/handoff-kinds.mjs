@@ -1,0 +1,1 @@
+export const handoffKinds = { objective: "목적·목표", requirement: "요구사항", criterion: "완료 조건", decision: "확정 결정 주장", proposal: "제안", discarded: "폐기 결정", change_claim: "구현·변경 주장", test_claim: "테스트 주장", error: "오류", blocker: "차단 이유", next: "다음 작업" };

@@ -1,3 +1,9 @@
+import { legacyAssetReview } from "./server/asset-report-reference.mjs";
+import { readAsset } from "./server/asset-store.mjs";
+import { assetReviewReport } from "./src/lib/asset-review-report";
+import { DataEditError, readKitEdit, saveKitEdit, transferBattleBalance, verifyBattleBalanceFile } from "./server/kit-edit.ts";
+import { mergeGdd } from "./server/gdd-merge.ts";
+import { acquireWorkspaceLease } from "./server/workspace-lease.mjs";
 import type { Plugin, ViteDevServer } from "vite";
 import fs from "node:fs";
 import net from "node:net";
@@ -10,11 +16,23 @@ import zlib from "node:zlib";
 import { gatewayRelayPlugin } from "./server/gateway-relay.mjs";
 import { usageStorePlugin } from "./server/usage-store.mjs";
 import { jobStorePlugin } from "./server/job-store.mjs";
-import { invalidateReadinessCache, readinessApiPlugin, resolveAiRuntime, setAiRuntime } from "./server/readiness.mjs";
+import { goalApiPlugin } from "./server/goal-api.mjs";
+import { handoffApiPlugin } from "./server/handoff-api.mjs";
+import { assetApiPlugin } from "./server/asset-api.mjs";
+import { playtestApiPlugin } from "./server/playtest-api.ts";
+import { buildWorkerApiPlugin } from "./server/build-worker-api.ts";
+import { gameSkillsApiPlugin } from "./server/game-skills-api.ts";
+import { steamReleaseApiPlugin } from "./server/steam-release-api.ts";
+import { chatFilesApiPlugin, ChatFileError, prepareChatFiles } from "./server/chat-files.ts";
+import { loadPdfReader, pdfPageText } from "./server/pdf-page-text.ts";
+import { studioVersion, invalidateReadinessCache, readinessApiPlugin, resolveAiRuntime, setAiRuntime } from "./server/readiness.mjs";
 import { getSubscriptionStatus } from "./server/subscription-agents.mjs";
+import { getSubscriptionSettings, setSubscriptionSettings } from "./server/subscription-policy.mjs";
+import { subscriptionAllocationPlugin } from "./server/subscription-allocation-api.mjs";
+import { classifySimpleRequest, isSimpleTaskKind } from "./shared/simple-routing.mjs";
 import { getUnityPreviewStatus, resolveUnityPreviewFile, setUnityWebglDir } from "./server/unity-preview.mjs";
 import { backupApiPlugin } from "./server/backup-store.mjs";
-import { applySecurityHeaders, hostnameAllowed, originMatchesRequest } from "./server/request-security.mjs";
+import { directStudioRequest, applySecurityHeaders, hostnameAllowed, originMatchesRequest } from "./server/request-security.mjs";
 import { isSecretRef, protectOpenClawValues } from "../scripts/migrate-openclaw-secrets.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -674,7 +692,7 @@ function hireApiPlugin(): Plugin {
               return;
             }
             const j = JSON.parse((await readBody(req)) || "{}");
-            const cfg = JSON.parse(fs.readFileSync(OPENCLAW_CFG, "utf-8"));
+            const cfg = fs.existsSync(OPENCLAW_CFG) ? JSON.parse(fs.readFileSync(OPENCLAW_CFG, "utf-8")) : {};
             const agentRoster = readOpenClawAgents(cfg);
 
             // ── 퇴사 ──
@@ -818,27 +836,12 @@ function pdfTextApiPlugin(): Plugin {
               res.end(JSON.stringify({ ok: false, error: "PDF 파일이 아닙니다" }));
               return;
             }
-            const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.mjs");
+            const pdfjs = await loadPdfReader();
             const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), useSystemFonts: true }).promise;
             const pages: string[] = [];
             for (let i = 1; i <= doc.numPages; i++) {
               const page = await doc.getPage(i);
-              const tc = await page.getTextContent();
-              // 줄 복원: y좌표(transform[5])가 바뀌면 줄바꿈
-              let lastY: number | null = null;
-              let line = "";
-              const lines: string[] = [];
-              for (const item of tc.items as any[]) {
-                const y = Math.round(item.transform?.[5] ?? 0);
-                if (lastY !== null && Math.abs(y - lastY) > 2) {
-                  if (line.trim()) lines.push(line.trimEnd());
-                  line = "";
-                }
-                line += item.str + (item.hasEOL ? "" : " ");
-                lastY = y;
-              }
-              if (line.trim()) lines.push(line.trimEnd());
-              pages.push(lines.join("\n"));
+              pages.push(pdfPageText(await page.getTextContent()));
             }
             let text = pages.join("\n\n").replace(/[ \t]+\n/g, "\n").trim();
 
@@ -987,7 +990,7 @@ const AGENT_NAMES_KO: Record<string, string> = {
  */
 function resolveVault(): string | null {
   const env = process.env.VE_VAULT_DIR;
-  if (env && fs.existsSync(env)) return env;
+  if (env !== undefined) return env && fs.statSync(env, { throwIfNoEntry: false })?.isDirectory() ? env : null;
   try {
     const cfg = path.join(process.env.APPDATA ?? "", "obsidian", "obsidian.json");
     if (fs.existsSync(cfg)) {
@@ -1020,10 +1023,11 @@ function parseFrontmatter(md: string): { body: string; tags: string[]; agents: s
 }
 
 /** 위키링크를 일반 텍스트로 — 에이전트 프롬프트에 [[...]]가 들어가면 혼란을 준다 */
-function stripWikiLinks(md: string): string {
+function stripWikiLinks(md: string, keepLines = false): string {
+  const lineBreaks = (removed: string) => keepLines ? removed.replace(/[^\n]/g, "") : "";
   return md
-    .replace(/!\[\[[^\]]+\]\]/g, "")
-    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/!\[\[[^\]]+\]\]/g, lineBreaks)
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, (_, target, label) => lineBreaks(target) + label)
     .replace(/\[\[([^\]]+)\]\]/g, "$1");
 }
 
@@ -1089,10 +1093,28 @@ function sanitizeFileName(s: string): string {
  * 산출물 자동 아카이브 — GDD·보고서(회의록·협업 결론 포함)를 볼트에 마크다운으로.
  * 실패해도 원래 저장 흐름을 막지 않는다 (best-effort).
  */
-function exportToVault(projectId: string, kind: "gdd" | "report", data: { agent?: string; title?: string; markdown: string }) {
+// 보고서 제목·시각이 같아도 기존 문서를 보존한다. 파일 생성 권한은 한 작성자만 얻는다.
+function writeNewReport(filename: string, content: string): boolean {
+  let fd: number;
+  try { fd = fs.openSync(filename, "wx"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+  try { fs.writeFileSync(fd, content, "utf8"); }
+  catch (error) {
+    fs.closeSync(fd);
+    fs.unlinkSync(filename);
+    throw error;
+  }
+  fs.closeSync(fd);
+  return true;
+}
+
+function exportToVault(projectId: string, kind: "gdd" | "report", data: { agent?: string; title?: string; markdown: string; reportTs?: number }) {
   try {
     const vault = resolveVault();
-    if (!vault || !projectId || !isSafeId(projectId)) return;
+    if (!vault || !projectId || !isSafeId(projectId)) return { status: "unavailable" };
     const pname = sanitizeFileName(listProjects().find((p) => p.id === projectId)?.name ?? projectId);
     const base = path.join(vault, OBSIDIAN_EXPORT_DIR, pname);
     const now = new Date();
@@ -1101,17 +1123,23 @@ function exportToVault(projectId: string, kind: "gdd" | "report", data: { agent?
       fs.mkdirSync(base, { recursive: true });
       const fm = `---\nsource: vision-engine\ntype: GDD\nproject: "${pname}"\nupdated: ${now.toISOString()}\ntags: [vision-engine]\n---\n\n> ⚠️ Vision Engine이 내보낸 **사본**입니다 — 여기서 수정해도 앱에 반영되지 않습니다. 수정은 앱의 GDD 패널에서 하세요.\n\n`;
       fs.writeFileSync(path.join(base, "GDD.md"), fm + data.markdown, "utf-8");
+      return { status: "saved", path: path.relative(vault, path.join(base, "GDD.md")) };
     } else {
       const dir = path.join(base, "보고서");
       fs.mkdirSync(dir, { recursive: true });
       const agentName = AGENT_NAMES_KO[data.agent ?? ""] ?? data.agent ?? "";
       const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}.${pad(now.getMinutes())}`;
-      const fname = sanitizeFileName(`${stamp} ${agentName} — ${data.title ?? "보고서"}`) + ".md";
-      const fm = `---\nsource: vision-engine\ntype: 보고서\nproject: "${pname}"\nagent: "${agentName}"\ntitle: "${(data.title ?? "").replace(/"/g, "'")}"\ncreated: ${now.toISOString()}\ntags: [vision-engine]\n---\n\n`;
-      fs.writeFileSync(path.join(dir, fname), fm + data.markdown, "utf-8");
+      const stem = sanitizeFileName(`${stamp} ${agentName} — ${data.title ?? "보고서"}`);
+      const fm = `---\nsource: vision-engine\ntype: 보고서\nreportId: ${data.reportTs}\nprojectId: ${JSON.stringify(projectId)}\nproject: ${JSON.stringify(pname)}\nagent: ${JSON.stringify(agentName)}\ntitle: ${JSON.stringify(data.title ?? "")}\ncreated: ${now.toISOString()}\ntags: [vision-engine]\n---\n\n`;
+      for (let copy = 1; ; copy++) {
+        const filename = copy === 1 ? stem + ".md" : `${stem} (${copy}).md`;
+        const target = path.join(dir, filename);
+        if (writeNewReport(target, fm + data.markdown)) return { status: "saved", path: path.relative(vault, target) };
+      }
     }
   } catch (e) {
     console.warn("[obsidian] 볼트 내보내기 실패:", e);
+    return { status: "failed" };
   }
 }
 
@@ -1126,6 +1154,7 @@ type ProjectContextPolicy = {
   budgetTokens: number;
   autoSnapshot: boolean;
   obsidianMirror: boolean;
+  meetingHandoffs?: { id: string; revision: number }[];
 };
 
 const DEFAULT_CONTEXT_POLICY: ProjectContextPolicy = {
@@ -1143,10 +1172,21 @@ function estimateContextTokens(text: string): number {
 }
 
 function normalizeContextPolicy(raw: any): ProjectContextPolicy {
+  const supplied: unknown[] | null = Array.isArray(raw?.meetingHandoffs) ? raw.meetingHandoffs : null;
+  const meetingHandoffs: NonNullable<ProjectContextPolicy["meetingHandoffs"]> = [];
+  for (const value of supplied ?? []) {
+    const entry = value as { id?: unknown; revision?: unknown } | null;
+    if (typeof entry?.id !== "string" || !/^handoff-[a-f0-9]{64}$/.test(entry.id)
+      || typeof entry.revision !== "number" || !Number.isSafeInteger(entry.revision) || entry.revision < 1
+      || meetingHandoffs.some(item => item.id === entry.id)) continue;
+    meetingHandoffs.push({ id: entry.id, revision: entry.revision });
+    if (meetingHandoffs.length === 3) break;
+  }
   return {
     budgetTokens: Math.max(400, Math.min(8000, Math.round(Number(raw?.budgetTokens) || DEFAULT_CONTEXT_POLICY.budgetTokens))),
     autoSnapshot: raw?.autoSnapshot !== false,
     obsidianMirror: raw?.obsidianMirror !== false,
+    ...(supplied ? { meetingHandoffs } : {}),
   };
 }
 
@@ -1275,7 +1315,7 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
     for (const name of recentFiles) {
       try {
         const item = JSON.parse(fs.readFileSync(path.join(reportDir, name), "utf-8"));
-        reports.push(item);
+        if (item && typeof item === "object") reports.push({ ...item, ts: Number(name.slice(0, -5)) });
       } catch {
         /* 손상 보고서는 제외 */
       }
@@ -1295,15 +1335,32 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
     .slice(-8)
     .map((a) => `- ${String(a.title ?? "미결 안건").replace(/\s+/g, " ").slice(0, 160)}`)
     .join("\n");
-  const reportLines = reports
-    .slice(0, 8)
-    .map((r) => `- ${String(r.title ?? "보고서").replace(/\s+/g, " ").slice(0, 150)} (${r.agent ?? "담당 미상"})`)
-    .join("\n");
+  const reportLines: string[] = [];
+  let reportBudget = Math.max(120, Math.floor(bodyBudget * 0.08));
+  for (const r of reports.slice(0, 8)) {
+    const ref = r.agent === "art" && (r.assetReview ?? r.assetComparison);
+    const asset = ref && /^asset-[a-f0-9-]{36}$/.test(ref.id) && Number.isSafeInteger(ref.revision) && ref.revision > 0
+      ? ` · ${ref.id} · 개정 ${ref.revision}` : "";
+    const prefix = `- [보고서 ${r.ts}]${asset} · `;
+    if (reportBudget <= prefix.length + 4) break;
+    const title = `${String(r.title ?? "보고서").replace(/\s+/g, " ").slice(0, 150)} (${r.agent ?? "담당 미상"})`;
+    const line = prefix + (title.length > reportBudget - prefix.length ? title.slice(0, reportBudget - prefix.length - 1) + "…" : title);
+    reportLines.push(line);
+    reportBudget -= line.length + 1;
+  }
   const generatedAt = Date.now();
   const packet = clipContextText(
     [
       `# AI 컨텍스트 체크포인트 — ${projectName}`,
       `> ${new Date(generatedAt).toISOString()} 자동 생성 · 원문 대신 빠른 복구와 관련 기억 조회에 사용하는 압축본`,
+      ``,
+      ...(policy.meetingHandoffs?.length ? [
+        "## 회의에 연결한 대화 인계",
+        ...policy.meetingHandoffs.map(item => "- " + item.id + " · 승인 버전 " + item.revision + " (원문은 앱에서 조회)"),
+        "",
+      ] : []),
+      `## 최근 산출물 인덱스`,
+      reportLines.join("\n") || "- 없음",
       ``,
       `## 프로젝트 핵심`,
       gddDigest || "- 아직 작성된 GDD가 없습니다.",
@@ -1314,9 +1371,6 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
       `## 미결·오너 승인 대기`,
       clipContextText(approvalLines || "- 없음", Math.floor(bodyBudget * 0.1)),
       ``,
-      `## 최근 산출물 인덱스`,
-      clipContextText(reportLines || "- 없음", Math.floor(bodyBudget * 0.08)),
-      ``,
       `> 세부 수치·최종 문구는 GDD와 결정사항 원장을 다시 확인한다. 이 문서는 탐색용 압축본이며 정본을 덮어쓰지 않는다.`,
     ].join("\n"),
     maxChars
@@ -1325,7 +1379,9 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
   const sourceTokens = estimateContextTokens(sourceText);
   const packetTokens = estimateContextTokens(packet);
   const localPath = contextMarkdownPath(id);
-  fs.writeFileSync(localPath, packet + "\n", "utf-8");
+  const indexedReports = reports.slice(0, 8).filter(r => packet.includes(`- [보고서 ${r.ts}]`));
+  const localLinks = indexedReports.map(r => `[보고서 ${r.ts}]: reports/${r.ts}.json`);
+  fs.writeFileSync(localPath, [packet, "", ...localLinks].join("\n") + "\n", "utf-8");
 
   let notePath: string | null = null;
   if (policy.obsidianMirror) {
@@ -1336,7 +1392,15 @@ function rebuildProjectContext(id: string, policyInput?: ProjectContextPolicy): 
         fs.mkdirSync(base, { recursive: true });
         notePath = path.join(base, "AI 컨텍스트.md");
         const fm = `---\nsource: vision-engine\ntype: AI 컨텍스트\nproject: "${projectName.replace(/"/g, "'")}"\nupdated: ${new Date(generatedAt).toISOString()}\ntags: [vision-engine, context-checkpoint]\n---\n\n`;
-        fs.writeFileSync(notePath, fm + packet + "\n", "utf-8");
+        const vaultLinks = indexedReports.flatMap(r => {
+          if (r.vault?.status !== "saved" || typeof r.vault.path !== "string") return [];
+          const target = path.resolve(vault, r.vault.path);
+          if (path.dirname(target) !== path.resolve(base, "보고서") || path.extname(target) !== ".md" ||
+            !fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return [];
+          const link = path.relative(base, target).split(path.sep).map(encodeURIComponent).join("/");
+          return [`[보고서 ${r.ts}]: <${link}>`];
+        });
+        fs.writeFileSync(notePath, fm + [packet, "", ...vaultLinks].join("\n") + "\n", "utf-8");
       }
     } catch (e) {
       console.warn("[context] 옵시디안 체크포인트 미러 실패:", e);
@@ -1466,16 +1530,29 @@ function historyDirOf(projectId: string): string {
   return path.join(projectDir(projectId), "history");
 }
 
-/** 저장 직전 현재 GDD를 스냅샷으로 남긴다 (동일 내용이면 생략, 최근 50개 유지) */
-function snapshotGdd(projectId: string | null, incoming: string): void {
-  if (!projectId || !isSafeId(projectId) || !fs.existsSync(projectDir(projectId))) return;
-  const gddPath = gddPathOf(projectId);
-  if (!fs.existsSync(gddPath)) return;
-  const current = fs.readFileSync(gddPath, "utf-8");
-  if (current === incoming) return;
+const EMPTY_GDD = "# 마스터 GDD\n\n_(아직 없음)_\n";
+const gddDigest = (markdown: string) => crypto.createHash("sha256").update(markdown).digest("hex");
+
+function writeTextAtomically(file: string, content: string) {
+  const staged = path.join(path.dirname(file), `.ve-write-${crypto.randomUUID()}.tmp`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.writeFileSync(staged, content, { encoding: "utf8", flag: "wx" });
+    fs.renameSync(staged, file);
+  } finally { fs.rmSync(staged, { force: true }); }
+}
+
+function snapshotGdd(projectId: string, current: string) {
   const dir = historyDirOf(projectId);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${Date.now()}.md`), current, "utf-8");
+  let timestamp = Date.now();
+  while (fs.existsSync(path.join(dir, `${timestamp}.md`))) timestamp++;
+  const file = path.join(dir, `${timestamp}.md`);
+  fs.writeFileSync(file, current, { encoding: "utf8", flag: "wx" });
+  return { dir, file };
+}
+
+function pruneGddHistory(dir: string) {
   const files = fs
     .readdirSync(dir)
     .filter((f) => /^\d+\.md$/.test(f))
@@ -1490,11 +1567,38 @@ function gddApiPlugin(): Plugin {
       server.middlewares.use("/api/gdd", (req, res) => {
         void (async () => {
           res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          const reply = (status: number, value: object) => { res.statusCode = status; res.end(JSON.stringify(value)); };
           try {
             const url = new URL(req.url ?? "/", "http://local");
             const sub = url.pathname.replace(/\/+$/, ""); // "", "/history", "/restore"
             const project = url.searchParams.get("project");
+            if (project !== null && (!isSafeId(project) || !fs.existsSync(path.join(projectDir(project), "project.json")))) {
+              return reply(404, { ok: false, error: "기획서 프로젝트를 찾을 수 없습니다." });
+            }
             const GDD_PATH = gddPathOf(project);
+            const readGdd = () => fs.existsSync(GDD_PATH) ? fs.readFileSync(GDD_PATH, "utf-8") : EMPTY_GDD;
+            const savedTime = () => fs.existsSync(GDD_PATH) ? fs.statSync(GDD_PATH).mtimeMs : 0;
+            const commit = (original: string, next: string) => {
+              const exists = fs.existsSync(GDD_PATH);
+              if (original === next && exists) return;
+              const snapshot = project && exists ? snapshotGdd(project, original) : null;
+              try { writeTextAtomically(GDD_PATH, next); }
+              catch (error) {
+                if (snapshot) fs.rmSync(snapshot.file, { force: true });
+                throw error;
+              }
+              if (snapshot) {
+                try { pruneGddHistory(snapshot.dir); }
+                catch (error) { console.warn("[gdd] 이전 버전 정리 실패:", error); }
+              }
+              if (project) {
+                exportToVault(project, "gdd", { markdown: next });
+                notionAutoPublish(project);
+                refreshProjectContextIfEnabled(project);
+              }
+            };
+            const lock = () => acquireWorkspaceLease(path.dirname(GDD_PATH), { action: "gdd-edit", project });
 
             // 버전 목록 / 특정 버전 내용
             if (sub === "/history" && req.method === "GET") {
@@ -1521,7 +1625,7 @@ function gddApiPlugin(): Plugin {
             // 과거 버전으로 복원 (복원 직전 현재본도 스냅샷됨)
             if (sub === "/restore" && req.method === "POST") {
               if (blockRemoteWrite(req, res)) return;
-              const { ts } = JSON.parse((await readBody(req)) || "{}");
+              const { ts, expectedRevision } = JSON.parse((await readRawBody(req, 4096)).toString("utf8") || "{}");
               const dir = project && isSafeId(project) ? historyDirOf(project) : "";
               const f = dir ? path.join(dir, `${Number(ts)}.md`) : "";
               if (!f || !fs.existsSync(f)) {
@@ -1529,40 +1633,49 @@ function gddApiPlugin(): Plugin {
                 res.end(JSON.stringify({ ok: false, error: "해당 버전 없음" }));
                 return;
               }
-              const old = fs.readFileSync(f, "utf-8");
-              snapshotGdd(project, old);
-              fs.writeFileSync(GDD_PATH, old, "utf-8");
-              if (project) exportToVault(project, "gdd", { markdown: old });
-              if (project) notionAutoPublish(project);
-              if (project) refreshProjectContextIfEnabled(project);
-              res.end(JSON.stringify({ ok: true, markdown: old, mtime: fs.statSync(GDD_PATH).mtimeMs }));
-              return;
+              const lease = lock();
+              try {
+                const current = readGdd();
+                if (expectedRevision !== undefined && expectedRevision !== gddDigest(current)) {
+                  return reply(409, { ok: false, error: "다른 편집이 저장됐습니다. 현재본을 다시 읽고 복원을 선택하세요." });
+                }
+                const old = fs.readFileSync(f, "utf-8");
+                commit(current, old);
+                return reply(200, { ok: true, markdown: old, mtime: savedTime(), revision: gddDigest(old) });
+              } finally { lease.release(); }
             }
 
             if (req.method === "GET") {
-              const markdown = fs.existsSync(GDD_PATH)
-                ? fs.readFileSync(GDD_PATH, "utf-8")
-                : "# 마스터 GDD\n\n_(아직 없음)_\n";
-              const mtime = fs.existsSync(GDD_PATH) ? fs.statSync(GDD_PATH).mtimeMs : 0;
-              res.end(JSON.stringify({ markdown, mtime }));
+              const markdown = readGdd();
+              res.end(JSON.stringify({ markdown, mtime: savedTime(), revision: gddDigest(markdown) }));
               return;
             }
             if (req.method === "POST") {
               if (blockRemoteWrite(req, res)) return;
-              const { markdown } = JSON.parse((await readBody(req)) || "{}");
-              if (typeof markdown !== "string") {
+              const { markdown, base, resolution, expectedRevision } = JSON.parse((await readRawBody(req, 6 * 1024 * 1024)).toString("utf8") || "{}");
+              if (typeof markdown !== "string" || (base !== undefined && typeof base !== "string")) {
                 res.statusCode = 400;
                 res.end(JSON.stringify({ ok: false, error: "markdown 필드 필요" }));
                 return;
               }
-              snapshotGdd(project, markdown);
-              fs.mkdirSync(path.dirname(GDD_PATH), { recursive: true });
-              fs.writeFileSync(GDD_PATH, markdown, "utf-8");
-              if (project) exportToVault(project, "gdd", { markdown });
-              if (project) notionAutoPublish(project);
-              if (project) refreshProjectContextIfEnabled(project);
-              res.end(JSON.stringify({ ok: true, mtime: fs.statSync(GDD_PATH).mtimeMs }));
-              return;
+              const lease = lock();
+              try {
+                const saved = readGdd();
+                const revision = gddDigest(saved);
+                if (expectedRevision !== undefined && expectedRevision !== revision) {
+                  return reply(409, { ok: false, error: "다른 편집이 저장됐습니다. 현재 문서를 다시 확인하세요." });
+                }
+                const staleResolution = resolution !== undefined && resolution?.revision !== revision;
+                const choices = staleResolution ? {} : resolution?.choices;
+                const result = base === undefined ? { markdown, conflicts: [] } : mergeGdd(base, saved, markdown, choices ?? {});
+                if (staleResolution || result.conflicts.length) {
+                  return reply(409, { ok: false, revision, conflicts: result.conflicts, error: staleResolution
+                    ? "비교하는 동안 다른 저장이 들어왔습니다. 최신 저장본과 다시 대조하세요."
+                    : "같은 절을 편집했습니다. 적용할 내용을 골라 주세요." });
+                }
+                commit(saved, result.markdown);
+                return reply(200, { ok: true, markdown: result.markdown, mtime: savedTime(), revision: gddDigest(result.markdown), merged: base !== undefined && saved !== base });
+              } finally { lease.release(); }
             }
             res.statusCode = 405;
             res.end(JSON.stringify({ ok: false, error: "method not allowed" }));
@@ -2122,6 +2235,13 @@ function reportsApiPlugin(): Plugin {
 
             if (req.method === "GET") {
               const ts = url.searchParams.get("ts");
+              const asset = url.searchParams.get("asset");
+              const bodyWords = (url.searchParams.get("body") ?? "").normalize("NFC").trim().toLowerCase().split(/\s+/u).filter(Boolean);
+              let sourceProject: string | undefined;
+              try {
+                const metadata = JSON.parse(fs.readFileSync(path.join(projectDir(project), "project.json"), "utf8"));
+                if (typeof metadata.sourceProjectId === "string") sourceProject = metadata.sourceProjectId;
+              } catch {}
               if (ts) {
                 // 단건 조회
                 const f = path.join(dir, `${Number(ts)}.json`);
@@ -2130,7 +2250,12 @@ function reportsApiPlugin(): Plugin {
                   res.end(JSON.stringify({ ok: false, error: "보고서 없음" }));
                   return;
                 }
-                res.end(fs.readFileSync(f, "utf-8"));
+                const report = JSON.parse(fs.readFileSync(f, "utf8"));
+                if (!report.assetReview) {
+                  const reference = legacyAssetReview(report, project, sourceProject);
+                  if (reference) report.assetReview = reference;
+                }
+                res.end(JSON.stringify(report));
                 return;
               }
               // 목록 (본문 제외 메타만)
@@ -2144,7 +2269,40 @@ function reportsApiPlugin(): Plugin {
                 .map((f) => {
                   try {
                     const j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf-8"));
-                    return { ts: j.ts, agent: j.agent, title: j.title, size: (j.markdown ?? "").length, kind: j.kind };
+                    let excerpt: string | undefined;
+                    if (bodyWords.length) {
+                      const body = String(j.markdown ?? "").normalize("NFC");
+                      const folded = body.toLowerCase();
+                      if (!bodyWords.every(word => folded.includes(word))) return null;
+                      let first = folded.indexOf(bodyWords[0]);
+                      if (body.length !== folded.length) {
+                        let sourceIndex = 0, foldedIndex = 0;
+                        for (const char of body) {
+                          foldedIndex += char.toLowerCase().length;
+                          if (foldedIndex > first) break;
+                          sourceIndex += char.length;
+                        }
+                        first = sourceIndex;
+                      }
+                      let start = Math.max(0, first - 35);
+                      if (/[\uDC00-\uDFFF]/u.test(body.charAt(start))) start--;
+                      let end = Math.min(body.length, start + 150);
+                      if (/[\uD800-\uDBFF]/u.test(body.charAt(end - 1))) end--;
+                      excerpt = (start ? "…" : "") + body.slice(start, end).replace(/\s+/gu, " ").trim() + (end < body.length ? "…" : "");
+                    }
+                    const ref = j.agent === "art" && (j.assetReview ?? legacyAssetReview(j, project, sourceProject));
+                    const assetReview = ref && typeof ref.id === "string" && /^asset-[a-f0-9-]+$/i.test(ref.id)
+                      && Number.isSafeInteger(ref.revision) && ref.revision > 0 ? { id: ref.id, revision: ref.revision } : undefined;
+                    const comparison = j.agent === "art" && j.assetComparison;
+                    const assetComparison = comparison && typeof comparison.id === "string" && /^asset-[a-f0-9-]{36}$/.test(comparison.id)
+                      && Number.isSafeInteger(comparison.revision) && comparison.revision > 0
+                      ? { id: comparison.id, revision: comparison.revision } : undefined;
+                    if (asset !== null) {
+                      const linked = assetReview ?? (url.searchParams.get("includeMeasurements") === "1" ? assetComparison : undefined);
+                      if (!linked || linked.id !== asset) return null;
+                      return { ts: j.ts, revision: linked.revision, title: j.title };
+                    }
+                    return { ts: j.ts, agent: j.agent, title: j.title, size: (j.markdown ?? "").length, kind: j.kind, assetReview, assetComparison, excerpt };
                   } catch {
                     return null;
                   }
@@ -2160,7 +2318,35 @@ function reportsApiPlugin(): Plugin {
               const j = JSON.parse((await readBody(req)) || "{}");
               const agent = String(j.agent ?? "");
               const title = String(j.title ?? "").trim().slice(0, 120);
-              const markdown = String(j.markdown ?? "");
+              let markdown = String(j.markdown ?? "");
+              let assetReview: { id: string; revision: number; approvedCandidateId?: string } | undefined;
+              let assetComparison;
+              if (j.assetReview !== undefined || j.assetComparison !== undefined) {
+                const ref = j.assetComparison ?? j.assetReview;
+                if (agent !== "art" || j.kind !== "report" || !/^asset-[a-f0-9-]{36}$/.test(ref?.id) || !Number.isSafeInteger(ref.revision) || ref.revision < 1) {
+                  res.statusCode = 400;
+                  return res.end(JSON.stringify({ ok: false, error: "에셋 ID와 개정 번호를 확인하세요." }));
+                }
+                let record;
+                try { record = readAsset(project, ref.id); }
+                catch { res.statusCode = 404; return res.end(JSON.stringify({ ok: false, error: "프로젝트에서 에셋을 읽을 수 없습니다." })); }
+                if (record.revision !== ref.revision) {
+                  res.statusCode = 409;
+                  return res.end(JSON.stringify({ ok: false, error: "에셋이 수정됐습니다. 최신 대장을 다시 열고 보고서를 저장하세요." }));
+                }
+                if (j.assetComparison !== undefined) {
+                  if (j.assetReview !== undefined || ref.beforeId === ref.afterId ||
+                    ![ref.beforeId, ref.afterId].every(id => record.candidates.some(candidate => candidate.id === id))) {
+                    res.statusCode = 400;
+                    return res.end(JSON.stringify({ ok: false, error: "측정한 두 시안을 현재 에셋에서 확인할 수 없습니다." }));
+                  }
+                  assetComparison = { id: record.id, revision: record.revision, beforeId: ref.beforeId, afterId: ref.afterId };
+                } else {
+                  assetReview = { id: record.id, revision: record.revision,
+                  ...(record.approval && { approvedCandidateId: record.approval.candidateId }) };
+                  markdown = assetReviewReport(record);
+                }
+              }
               // 분류(선택) — spec(명세서)·minutes(회의록)·report. 미지정 시 발행·UI가 제목으로 분류한다.
               const kind = ["spec", "minutes", "report"].includes(String(j.kind)) ? String(j.kind) : undefined;
               if (!safeAgent(agent) || !title || !markdown) {
@@ -2169,16 +2355,34 @@ function reportsApiPlugin(): Plugin {
                 return;
               }
               fs.mkdirSync(dir, { recursive: true });
-              const ts = Date.now();
-              fs.writeFileSync(
-                path.join(dir, `${ts}.json`),
-                JSON.stringify({ ts, agent, title, markdown, ...(kind ? { kind } : {}) }, null, 0),
-                "utf-8"
-              );
-              exportToVault(project, "report", { agent, title, markdown });
+              if (assetReview) {
+                for (const name of fs.readdirSync(dir)) {
+                  if (!/^\d+\.json$/.test(name)) continue;
+                  let previous;
+                  try { previous = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); }
+                  catch (error) {
+                    if (error instanceof SyntaxError) continue;
+                    throw error;
+                  }
+                  if (previous?.assetReview?.id !== assetReview.id || previous.assetReview.revision !== assetReview.revision ||
+                      previous.title !== title || previous.markdown !== markdown || previous.agent !== agent || previous.kind !== kind) continue;
+                  const ts = Number(name.slice(0, -5));
+                  const vault = previous.vault ?? { status: "unknown" };
+                  return res.end(JSON.stringify({ ok: true, ts, vault }));
+                }
+              }
+              const report = { agent, title, markdown, assetReview, assetComparison, ...(kind ? { kind } : {}) };
+              let ts = Date.now();
+              while (!writeNewReport(path.join(dir, `${ts}.json`), JSON.stringify({ ts, ...report }))) {
+                ts++;
+              }
+              const vault = exportToVault(project, "report", { agent, title, markdown, reportTs: ts });
+              try {
+                writeTextAtomically(path.join(dir, `${ts}.json`), JSON.stringify({ ts, ...report, vault }));
+              } catch (error) { console.warn("[보고서] 볼트 저장 확인 기록 실패", error); }
               notionAutoPublish(project);
               refreshProjectContextIfEnabled(project);
-              res.end(JSON.stringify({ ok: true, ts }));
+              res.end(JSON.stringify({ ok: true, ts, vault }));
               return;
             }
 
@@ -2311,6 +2515,53 @@ function knowledgeApiPlugin(): Plugin {
  * GET /note?path=... → 노트 내용 (태그 재확인 후에만 — 임의 볼트 파일 열람 방지)
  * 쓰기 엔드포인트는 없다 — 볼트 쓰기는 서버 내부 훅(exportToVault)만 수행.
  */
+function meetingNoteExcerpt(body: string, title: string, query: string, firstLine: number) {
+  const terms = [...new Set(query.trim().slice(0, 120).toLowerCase().split(/\s+/).filter(Boolean))];
+  const haystack = (title + "\n" + body).toLowerCase();
+  if (!terms.length || !terms.every(term => haystack.includes(term))) return { content: "" };
+  const lines = body.split(/\r?\n/);
+  let bestLine = 0, bestScore = 0, offset = 0;
+  for (const [index, line] of lines.entries()) {
+    const lower = line.toLowerCase();
+    const matches = terms.map(term => lower.indexOf(term)).filter(pos => pos >= 0);
+    if (matches.length <= bestScore) continue;
+    bestLine = index;
+    bestScore = matches.length;
+    offset = Math.max(0, Math.min(...matches) - 40);
+    if (bestScore === terms.length) break;
+  }
+  const excerpt = [lines[bestLine].slice(offset), ...lines.slice(bestLine + 1, bestLine + 12)].join("\n");
+  return { content: (offset ? "…" : "") + excerpt.slice(0, 950), sourceLine: firstLine + bestLine };
+}
+
+function meetingNoteFilter(project: string) {
+  if (!isSafeId(project) || !fs.existsSync(projectDir(project))) throw new Error("회의 프로젝트를 확인하세요.");
+  let importedBodies: Set<string> | undefined;
+  return (rel: string, md: string) => {
+    if (rel.split("/")[0].toLowerCase() !== OBSIDIAN_EXPORT_DIR.toLowerCase()) return true;
+    if (!path.basename(rel).includes("가져온 문서")) return false;
+    // 이전 내보내기는 프로젝트 ID 대신 표시 이름을 썼다. 동명 프로젝트도 본문으로 대조한다.
+    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(md)?.[1];
+    const taggedProject = header?.match(/^projectId: "([^"]+)"\r?$/m)?.[1];
+    if (taggedProject !== undefined) return taggedProject === project;
+    const title = header?.match(/^title: "(.*)"\r?$/m)?.[1];
+    if (!title?.includes("가져온 문서")) return false;
+    if (!importedBodies) {
+      importedBodies = new Set<string>();
+      const dir = path.join(projectDir(project), "reports");
+      if (fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) {
+        if (!/^\d+\.json$/.test(name)) continue;
+        try {
+          const report = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+          if (report.title?.includes("가져온 문서") && typeof report.markdown === "string")
+            importedBodies.add(report.title.replace(/"/g, "'") + "\n" + gddDigest(report.markdown.trim().replace(/\r\n/g, "\n")));
+        } catch { /* 정본을 읽지 못한 보고서는 회의에 포함하지 않는다. */ }
+      }
+    }
+    return importedBodies.has(title + "\n" + gddDigest(parseFrontmatter(md).body.trim().replace(/\r\n/g, "\n")));
+  };
+}
+
 function obsidianApiPlugin(): Plugin {
   const knowledgeDir = path.join(WORKSPACE, "knowledge");
   return {
@@ -2323,6 +2574,9 @@ function obsidianApiPlugin(): Plugin {
             const url = new URL(req.url ?? "/", "http://local");
             const sub = url.pathname.replace(/\/+$/, "");
             const vault = resolveVault();
+            const meetingProject = url.searchParams.get("meetingProject");
+            const allowMeetingNote = meetingProject !== null && ["/search", "/note"].includes(sub)
+              ? meetingNoteFilter(meetingProject) : undefined;
 
             if (sub === "/status" && req.method === "GET") {
               res.end(
@@ -2439,49 +2693,49 @@ function obsidianApiPlugin(): Plugin {
                 res.end(JSON.stringify({ ok: true, results: [] }));
                 return;
               }
-              const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-              const results: any[] = [];
+              const terms = [...new Set(q.toLowerCase().split(/\s+/).filter(Boolean))];
+              const results: { path: string; title: string; snippet: string; mtime: number; fromExport: boolean; titleMatches: number }[] = [];
               // 사서 검색은 VE 산출물 보관함(VisionEngine/)까지 포함 — 학습 스캔(/learn)과 달리 전체가 대상
               for (const file of walkVaultMd(vault, true)) {
+                if (res.destroyed) return;
                 let stat: fs.Stats;
                 try {
-                  stat = fs.statSync(file);
+                  stat = await fs.promises.stat(file);
                 } catch {
                   continue;
                 }
                 if (stat.size > 300_000) continue;
                 let md: string;
                 try {
-                  md = fs.readFileSync(file, "utf-8");
+                  md = await fs.promises.readFile(file, "utf-8");
                 } catch {
                   continue;
                 }
                 const title = path.basename(file, ".md");
-                const hay = (title + "\n" + md).toLowerCase();
-                if (!terms.every((t) => hay.includes(t))) continue;
+                const rel = path.relative(vault, file).replace(/\\/g, "/");
+                const heading = title.toLowerCase();
+                const body = md.toLowerCase();
+                if (!terms.every(t => heading.includes(t) || body.includes(t))) continue;
+                if (allowMeetingNote && !allowMeetingNote(rel, md)) continue;
                 // 첫 매치 주변 스니펫
-                const idx = hay.indexOf(terms[0]);
+                const positions = terms.map(term => body.indexOf(term)).filter(pos => pos >= 0);
+                const idx = positions.length ? Math.min(...positions) : 0;
                 const snippet = md
                   .slice(Math.max(0, idx - 60), idx + 180)
                   .replace(/\s+/g, " ")
                   .trim();
-                const rel = path.relative(vault, file).replace(/\\/g, "/");
                 results.push({
                   path: rel,
                   title,
                   snippet: snippet.slice(0, 220),
                   mtime: Math.floor(stat.mtimeMs),
                   fromExport: rel.startsWith(`${OBSIDIAN_EXPORT_DIR}/`),
+                  titleMatches: terms.filter(term => heading.includes(term)).length,
                 });
-                if (results.length >= 12) break;
               }
-              // 제목 매치 우선, 다음 최신순
-              results.sort((a, b) => {
-                const at = terms.some((t) => a.title.toLowerCase().includes(t)) ? 1 : 0;
-                const bt = terms.some((t) => b.title.toLowerCase().includes(t)) ? 1 : 0;
-                return bt - at || b.mtime - a.mtime;
-              });
-              res.end(JSON.stringify({ ok: true, results }));
+              results.sort((a, b) => (allowMeetingNote ? Number(a.fromExport) - Number(b.fromExport) : 0)
+                || b.titleMatches - a.titleMatches || b.mtime - a.mtime || a.path.localeCompare(b.path));
+              res.end(JSON.stringify({ ok: true, results: results.slice(0, 12).map(({ titleMatches, ...hit }) => hit) }));
               return;
             }
 
@@ -2536,6 +2790,11 @@ function obsidianApiPlugin(): Plugin {
                 return;
               }
               const md = fs.readFileSync(abs, "utf-8");
+              if (allowMeetingNote && !allowMeetingNote(path.relative(vault, abs).replace(/\\/g, "/"), md)) {
+                res.statusCode = 403;
+                res.end(JSON.stringify({ ok: false, error: "현재 프로젝트의 회의 자료로 확인되지 않은 내보내기입니다." }));
+                return;
+              }
               // 태그가 달린 노트만 서빙 — path 파라미터로 임의 노트를 여는 것을 막는다.
               // 예외: 사서 검색 경유(from=search)는 PC 로컬 요청에 한해 태그 없이도 허용 — "볼트 전체가 두뇌" (오너 요청)
               const fromSearch = url.searchParams.get("from") === "search" && isLocalReq(req);
@@ -2545,10 +2804,16 @@ function obsidianApiPlugin(): Plugin {
                 return;
               }
               const { body, agents } = parseFrontmatter(md);
+              const title = path.basename(abs, ".md");
+              const query = url.searchParams.get("q");
+              const content = stripInternalUrls(stripWikiLinks(body, Boolean(allowMeetingNote && query)));
+              const excerpt = allowMeetingNote && query
+                ? meetingNoteExcerpt(content, title, query, md.slice(0, md.length - body.length).split("\n").length)
+                : { content: content.slice(0, 30000) };
               res.end(
                 JSON.stringify({
-                  title: path.basename(abs, ".md"),
-                  content: stripInternalUrls(stripWikiLinks(body)).slice(0, 30000),
+                  title,
+                  ...excerpt,
                   agents,
                   mtime: Math.floor(fs.statSync(abs).mtimeMs),
                 })
@@ -2602,9 +2867,14 @@ function healthApiPlugin(): Plugin {
           try {
             if (req.method === "GET") {
               const [gatewayUp, ollama, sd] = await Promise.all([checkTcp(18789), checkTcp(11434), checkTcp(7860)]);
+              const aiRuntime = resolveAiRuntime();
+              const subscriptions = aiRuntime === "subscription" ? await getSubscriptionStatus() : null;
               res.end(
                 JSON.stringify({
+                  studioVersion,
                   gateway: gatewayUp,
+                  aiRuntime,
+                  aiReady: aiRuntime === "subscription" ? subscriptions?.ready === true : gatewayUp,
                   ollama,
                   sd,
                   vault: !!resolveVault(),
@@ -3153,7 +3423,7 @@ function failuresApiPlugin(): Plugin {
                 phase: String(a.phase ?? "").slice(0, 80),
                 attempts: Number(a.attempts) || 0,
                 error: String(a.error ?? "").slice(0, 600),
-                prompt: String(a.prompt ?? "").slice(0, 800),
+                prompt: String(a.prompt ?? "").slice(0, String(a.error || "").includes("[AI_PAUSED]") ? 120_000 : 800),
               };
               const items = load();
               items.push(item);
@@ -4411,6 +4681,51 @@ function kitApiPlugin(): Plugin {
             }
             const dir = kitDir(project);
 
+            if (sub === "/unity-balance" && req.method === "POST") {
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              if (!directStudioRequest(req)) { res.statusCode = 403; return res.end(JSON.stringify({error: "이 PC에서만 Unity 설정을 적용할 수 있습니다."})); }
+              try {
+                const body = JSON.parse((await readRawBody(req, 16384)).toString("utf8"));
+                return res.end(JSON.stringify(transferBattleBalance(projectDir(project), body)));
+              } catch (error) {
+                res.statusCode = error instanceof DataEditError ? error.status : 400;
+                return res.end(JSON.stringify({error: error instanceof DataEditError ? error.message : "Unity 프로젝트 경로와 파일 접근 권한을 확인하세요."}));
+              }
+            }
+
+            if ((sub === "/data-file" && req.method === "GET") || (sub === "/data-edit" && req.method === "POST")) {
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.setHeader("Cache-Control", "no-store");
+              if (req.method === "POST" && blockRemoteWrite(req, res)) return;
+              try {
+                const relative = url.searchParams.get("path") ?? "";
+                if (req.method === "GET") {
+                  const data = readKitEdit(projectDir(project), relative);
+                  if (data.version) {
+                    const etag = '"' + data.version + '"';
+                    res.setHeader("ETag", etag);
+                    if (req.headers["if-none-match"] === etag) {
+                      res.statusCode = 304;
+                      res.end();
+                      return;
+                    }
+                  }
+                  res.statusCode = data.content === null ? 404 : 200;
+                  res.end(JSON.stringify(data.content === null ? { error: "데이터 파일을 찾을 수 없습니다." } : data));
+                } else {
+                  const body = JSON.parse((await readRawBody(req, 4 * 1024 * 1024)).toString("utf8"));
+                  const result = saveKitEdit(projectDir(project), relative, body);
+                  res.statusCode = result.ok ? 200 : 409;
+                  res.end(JSON.stringify(result));
+                }
+              } catch (error) {
+                const code = error instanceof DataEditError ? error.status : error instanceof SyntaxError ? 400 : 500;
+                res.statusCode = code;
+                res.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : "데이터 편집 실패" }));
+              }
+              return;
+            }
+
             // ZIP 내보내기 — kit/** + GDD + 결정 원장 + 최근 보고서 5건
             if (sub === "/zip" && req.method === "GET") {
               const entries: { name: string; data: Buffer }[] = [];
@@ -4486,18 +4801,24 @@ function kitApiPlugin(): Plugin {
             if (sub === "/files" && req.method === "POST") {
               if (blockRemoteWrite(req, res)) return;
               const j = JSON.parse((await readBody(req)) || "{}");
-              const files: any[] = Array.isArray(j.files) ? j.files : [];
-              let saved = 0;
-              for (const it of files.slice(0, 30)) {
-                const rel = safeKitPath(String(it?.path ?? ""));
-                const content = String(it?.content ?? "");
-                if (!rel || !content || content.length > 300_000) continue;
-                const full = path.join(dir, rel);
-                if (!full.startsWith(dir)) continue;
-                fs.mkdirSync(path.dirname(full), { recursive: true });
-                fs.writeFileSync(full, content, "utf-8");
-                saved++;
+              const files = (Array.isArray(j.files) ? j.files.slice(0, 30) : []).map((it: { path?: unknown; content?: unknown } | null) => ({
+                rel: safeKitPath(String(it?.path ?? "")), content: String(it?.content ?? ""),
+              }));
+              for (const { rel, content } of files) {
+                if (rel) verifyBattleBalanceFile(rel, content);
               }
+              let saved = 0;
+              const lease = acquireWorkspaceLease(projectDir(project), { action: "kit-generate" });
+              try {
+                for (const { rel, content } of files) {
+                  if (!rel || !content || content.length > 300_000) continue;
+                  const full = path.join(dir, rel);
+                  if (!full.startsWith(dir)) continue;
+                  fs.mkdirSync(path.dirname(full), { recursive: true });
+                  fs.writeFileSync(full, content, "utf-8");
+                  saved++;
+                }
+              } finally { lease.release(); }
               res.end(JSON.stringify({ ok: true, saved }));
               return;
             }
@@ -4505,7 +4826,9 @@ function kitApiPlugin(): Plugin {
             // 킷 비우기 (휴지통으로)
             if (req.method === "DELETE") {
               if (blockRemoteWrite(req, res)) return;
-              for (const f of walkDir(dir)) trashFile(path.join(dir, f.path));
+              const lease = acquireWorkspaceLease(projectDir(project), { action: "kit-trash" });
+              try { for (const f of walkDir(dir)) trashFile(path.join(dir, f.path)); }
+              finally { lease.release(); }
               res.end(JSON.stringify({ ok: true }));
               return;
             }
@@ -4513,7 +4836,7 @@ function kitApiPlugin(): Plugin {
             res.statusCode = 405;
             res.end(JSON.stringify({ ok: false, error: "method not allowed" }));
           } catch (e: any) {
-            res.statusCode = 500;
+            res.statusCode = e instanceof DataEditError ? e.status : 500;
             try {
               res.setHeader("Content-Type", "application/json; charset=utf-8");
             } catch {
@@ -4748,7 +5071,7 @@ function modelsApiPlugin(): Plugin {
         void (async () => {
           res.setHeader("Content-Type", "application/json; charset=utf-8");
           try {
-            const cfg = JSON.parse(fs.readFileSync(OPENCLAW_CFG, "utf-8"));
+            const cfg = fs.existsSync(OPENCLAW_CFG) ? JSON.parse(fs.readFileSync(OPENCLAW_CFG, "utf-8")) : {};
             const agentRoster = readOpenClawAgents(cfg);
 
             if (req.method === "GET") {
@@ -4756,19 +5079,22 @@ function modelsApiPlugin(): Plugin {
                 cfg?.agents?.defaults?.model?.primary ?? agentRoster[0]?.model ?? "ollama/qwen3.5:4b";
               const runtime = resolveAiRuntime();
               const subscriptions = await getSubscriptionStatus({ maxAgeMs: 5_000 });
+              const subscriptionSettings = getSubscriptionSettings();
+              const { getLocalFallbackStatus } = await import("./server/dev-provider.mjs");
+              const localFallbackStatus = await getLocalFallbackStatus();
               const current = runtime === "subscription" ? "subscription/auto" : openclawCurrent;
               // 에이전트별 현재 모델 (역할별 배정 UI용)
               const agents: Record<string, string> = {};
               for (const a of agentRoster) agents[a.id] = a.model ?? openclawCurrent;
               const providers = {
-                ollama: true,
+                ollama: localFallbackStatus.ready,
                 github: hasProviderKey(cfg, "github"),
                 nvidia: hasProviderKey(cfg, "nvidia"),
               };
               const options: { id: string; label: string; note?: string }[] = [{
                 id: "subscription/auto",
-                label: "구독 우선 자동",
-                note: `Claude → Codex → 로컬 Qwen · ${subscriptions.ready ? "구독 연결됨" : "구독 미로그인"}`,
+                label: "역할별 자동 배정",
+                note: "요약·분류와 기획·구현의 모델을 역할별로 선택",
               }];
               for (const m of cfg?.models?.providers?.ollama?.models ?? []) {
                 const id = `ollama/${m.id}`;
@@ -4806,7 +5132,12 @@ function modelsApiPlugin(): Plugin {
                 subscription: {
                   claude: subscriptions.claude.subscription,
                   codex: subscriptions.codex.subscription,
-                  localFallback: "ollama/qwen3.5:4b",
+                  claudeDetail: subscriptions.claude.detail,
+                  codexDetail: subscriptions.codex.detail,
+                  localFallback: `ollama/${localFallbackStatus.model}`,
+                  localReady: localFallbackStatus.ready,
+                  localDetail: localFallbackStatus.detail,
+                  ...subscriptionSettings,
                 },
                 retired: [...retiredSet],
                 deadAssigned,
@@ -4821,6 +5152,13 @@ function modelsApiPlugin(): Plugin {
                 return;
               }
               const j = JSON.parse((await readBody(req)) || "{}");
+
+              // ⓪ 구독 모델·역할 라우팅·로컬 폴백 설정 (OpenClaw 재시작 불필요)
+              if (j.subscriptionSettings && typeof j.subscriptionSettings === "object") {
+                const subscription = setSubscriptionSettings(j.subscriptionSettings);
+                res.end(JSON.stringify({ ok: true, subscription }));
+                return;
+              }
 
               // ① 프로바이더 키 등록
               if (j.registerKey) {
@@ -5020,20 +5358,30 @@ function agentBridgePlugin(): Plugin {
         // 서버측 비용 가드 — 클라이언트 가드를 우회한 폭주(다중 탭·스크립트)의 백스톱
         if (rateLimited(req, res, "LLM 실행", AGENT_MAX_10MIN)) return;
         let body = "";
+        req.setEncoding("utf8");
         req.on("data", (c) => (body += c));
         req.on("end", () => {
           let agentId = "";
           let message = "";
           let sessionKey = "";
           let modelOverride = "";
+          let selection: unknown;
+          let evaluationRetry = false;
+          let routing: import("./shared/simple-routing.mjs").SimpleRouting | undefined;
           try {
             const j = JSON.parse(body || "{}");
             agentId = String(j.agentId ?? "");
             message = String(j.message ?? "");
             sessionKey = String(j.sessionKey ?? "");
+            selection = j.attachments;
             // 이 호출만 다른 모델로 실행한다. provider/model 형식만 허용.
             const m = String(j.model ?? "").trim();
             if (m && /^[a-z0-9][a-z0-9/._-]{1,80}$/i.test(m)) modelOverride = m;
+            // 앱이 조립한 문맥은 원래 사용자 지시가 아니다. 명시한 작업 종류 또는 독립적인 원문만 분류한다.
+            const taskKind = isSimpleTaskKind(j.routing?.taskKind) ? j.routing.taskKind
+              : !sessionKey && !j.subscriptionCheck ? classifySimpleRequest(message) : null;
+            evaluationRetry = j.routing?.evaluationRetry === true;
+            if (taskKind && !modelOverride && !j.subscriptionCheck) routing = { taskKind, nvidiaEvaluation: j.routing?.nvidiaEvaluation === true, evaluationRetry };
           } catch {
             res.statusCode = 400;
             res.end(JSON.stringify({ ok: false, error: "잘못된 JSON 본문" }));
@@ -5054,7 +5402,34 @@ function agentBridgePlugin(): Plugin {
             res.end(JSON.stringify({ ok: false, error: "메시지가 너무 깁니다 (120,000자 제한)" }));
             return;
           }
-          if (resolveAiRuntime() === "subscription") {
+          const runtime = resolveAiRuntime();
+          if (evaluationRetry && (runtime !== "subscription" || !routing?.nvidiaEvaluation ||
+              selection !== undefined || classifySimpleRequest(message) !== routing.taskKind)) {
+            res.statusCode = 409;
+            res.end(JSON.stringify({ ok: false, error: "[AI_PAUSED] 현재 실행 설정이나 메시지가 평가 재시도 조건과 달라 전송을 중단했습니다." }));
+            return;
+          }
+          let attachments: ReturnType<typeof prepareChatFiles> | undefined;
+          let localOnly = false;
+          if (selection !== undefined) {
+            try {
+              const { project, ids, localOnly: localRequest } = selection as { project?: unknown; ids?: unknown; localOnly?: unknown } ?? {};
+              localOnly = localRequest === true;
+              if (typeof project !== "string" || !isSafeId(project) || !isLocalReq(req)
+                || !new RegExp(`^agent:${agentId}:web-${project}-\\d+$`).test(sessionKey))
+                throw new ChatFileError(400, "첨부 파일과 현재 대화의 프로젝트를 확인하세요.");
+              if (modelOverride) throw new ChatFileError(400, "첨부는 대화의 역할별 모델 설정으로 보냅니다.");
+              attachments = prepareChatFiles(PROJECTS_DIR, project, agentId, ids);
+              if (!localOnly && runtime !== "subscription" && attachments.images.length)
+                throw new ChatFileError(400, "이미지를 읽으려면 AI 실행 방식에서 Codex·Claude 구독을 선택하세요.");
+              message += "\n\n" + attachments.context;
+            } catch (error) {
+              res.statusCode = error instanceof ChatFileError ? error.status : 422;
+              res.end(JSON.stringify({ ok: false, error: error instanceof ChatFileError ? error.message : "보관한 첨부 자료를 읽을 수 없습니다." }));
+              return;
+            }
+          }
+          if (runtime === "subscription" || localOnly) {
             const controller = new AbortController();
             res.on("close", () => {
               if (!res.writableEnded) controller.abort();
@@ -5062,14 +5437,25 @@ function agentBridgePlugin(): Plugin {
             void (async () => {
               try {
                 const adapter = await import("./server/dev-provider.mjs");
-                const result = await adapter.runSubscriptionAgent({ agentId, task: message, signal: controller.signal });
+                const result = await adapter.runSubscriptionAgent({ agentId, task: message, signal: controller.signal, routing, attachments, localOnly });
                 res.end(JSON.stringify({
                   ok: true,
                   run: {
                     status: "ok",
                     result: {
                       payloads: [{ text: result.final }],
-                      meta: { agentMeta: { engine: result.engine || "official-cli-subscription", usage: null } },
+                      meta: {
+                        agentMeta: {
+                          engine: result.engine || "official-cli-subscription",
+                          model: result.model || "CLI 기본값",
+                          actualModel: result.execution?.actualModel || null,
+                          execution: result.execution,
+                          fallback: result.fallback === true,
+                          route: result.route || [],
+                          failures: result.failures || [],
+                          usage: result.execution?.usage ?? null,
+                        },
+                      },
                     },
                   },
                 }));
@@ -5087,7 +5473,8 @@ function agentBridgePlugin(): Plugin {
             res.end(JSON.stringify({ ok: false, error: "OpenClaw CLI 또는 Node.js를 찾지 못했습니다. PC 준비 상태를 확인하세요." }));
             return;
           }
-          const args = [entry, "agent", "--agent", agentId, "--message", message, "--json", "--timeout", "420"];
+          const inputArgs = attachments ? ["--message-file", "-"] : ["--message", message];
+          const args = [entry, "agent", "--agent", agentId, ...inputArgs, "--json", "--timeout", "420"];
           if (sessionKey) args.push("--session-key", sessionKey);
           if (modelOverride) args.push("--model", modelOverride);
           const child = spawn(nodeRuntime, args, { shell: false, windowsHide: true });
@@ -5104,6 +5491,10 @@ function agentBridgePlugin(): Plugin {
           child.stderr.setEncoding("utf-8");
           child.stdout.on("data", (text: string) => (out += text));
           child.stderr.on("data", (text: string) => (err += text));
+          if (attachments) {
+            child.stdin.on("error", () => {});
+            child.stdin.end(message, "utf8");
+          }
           child.once("error", (error) => { err += String(error?.message || error); });
           child.on("close", () => {
             clearTimeout(killer);
@@ -5184,6 +5575,13 @@ function mcpApiPlugin(): Plugin {
             const h = await load();
             const url = new URL(req.url ?? "/", "http://local");
             const sub = url.pathname.replace(/\/+$/, "");
+            if (sub === "/recover" && req.method === "POST") {
+              if (blockRemoteWrite(req, res)) return;
+              const j = JSON.parse((await readBody(req)) || "{}");
+              const { recoverMcpExecution } = await import("./server/mcp-execution.mjs");
+              res.end(JSON.stringify({ ok: true, ...recoverMcpExecution({ workdir: j.workdir, token: j.token, externalStopped: j.externalStopped === true }) }));
+              return;
+            }
             if (sub === "/unity" && req.method === "GET") {
               res.end(JSON.stringify({ dir: h.readUnityDir() }));
               return;
@@ -5195,7 +5593,8 @@ function mcpApiPlugin(): Plugin {
               const agent = url.searchParams.get("agent");
               const tools = agent ? h.toolsForAgent(agent) : h.allTools();
               res.end(
-                JSON.stringify({ servers: h.statusList(), tools, assignments: h.assignmentsByServer(), boundProject: h.boundProject?.() ?? null })
+                JSON.stringify({ servers: h.statusList(), tools, assignments: h.assignmentsByServer(), boundProject: h.boundProject?.() ?? null,
+                  recovery: (await import("./server/mcp-execution.mjs")).listMcpRecovery() })
               );
               return;
             }
@@ -5304,6 +5703,11 @@ function unityPreviewApiPlugin(): Plugin {
 }
 
 /* ── 플러그인: 개발 작업 (다이렉트 프로바이더 + MCP 툴 루프) ── */
+function simpleDevelopmentRouting(task: string, body: { publicEvaluation?: boolean }) {
+  const taskKind = classifySimpleRequest(task);
+  return taskKind ? { taskKind, nvidiaEvaluation: body.publicEvaluation === true } : undefined;
+}
+
 function devTaskApiPlugin(): Plugin {
   let mod: any = null;
   const load = async () => {
@@ -5349,10 +5753,14 @@ function devTaskApiPlugin(): Plugin {
           const agentId = String(j.agentId || "");
           const task = String(j.task || "").trim();
           if (!agentId || !task) return void send({ kind: "error", text: "agentId·task 필요" });
+          const routing = simpleDevelopmentRouting(task, j);
+          if (j.engine === "subscription" && !routing) {
+            return void send({ kind: "error", text: "자동 배정한 구현 요청은 개발 작업의 ‘구현 목표 초안 열기’에서 범위와 담당 역할을 확인하세요." });
+          }
           const dp = await load();
           const onStep = (step: unknown) => send(step);
           const out = j.engine === "subscription"
-            ? await dp.runSubscriptionTask({ agentId, task, onStep })
+            ? await dp.runSubscriptionTask({ agentId, task, onStep, routing })
             : j.engine === "claude"
               ? await dp.runClaudeTask({ agentId, task, onStep })
               : j.engine === "codex"
@@ -5364,7 +5772,7 @@ function devTaskApiPlugin(): Plugin {
                     maxSteps: Math.min(Number(j.maxSteps) || 8, 12),
                     onStep,
                   });
-          send({ kind: "done", final: out.final });
+          send(dp.devCompletion(out, j.engine));
         })
       );
       server.middlewares.use("/api/dev-meeting", (req, res) =>
@@ -5373,7 +5781,9 @@ function devTaskApiPlugin(): Plugin {
           const task = String(j.task || "").trim();
           if (!leadId || !task) return void send({ kind: "error", text: "leadId·task 필요" });
           const dp = await load();
-          await dp.runDevMeeting({ leadId, task, engine: j.engine, onStep: (step: unknown) => send(step) });
+          const engine = j.engine === undefined ? "subscription" : j.engine;
+          await dp.runDevMeeting({ leadId, task, engine, onStep: (step: unknown) => send(step),
+            routing: engine === "subscription" ? simpleDevelopmentRouting(task, j) : undefined });
         })
       );
     },
@@ -5386,10 +5796,19 @@ export function visionApiPlugins(): Plugin[] {
     gatewayRelayPlugin(), // 토큰을 브라우저에 노출하지 않는 읽기 전용 이벤트 릴레이
     usageStorePlugin(), // 세션이 끝나도 남는 일·주·전체 토큰 사용량
     jobStorePlugin(), // 비정상 종료된 회의의 요청·종료 상태 체크포인트
+    goalApiPlugin({ resolveVault }), // 기존 회의와 분리한 목표 계획·승인 기록
+    handoffApiPlugin({ resolveVault }), // 제공된 대화의 원문·미검증 주장·승인 항목 분리
+    assetApiPlugin(), // 에셋 명세·시안 규격 검사·사용자 승인
+    playtestApiPlugin(PROJECTS_DIR),
+    buildWorkerApiPlugin(DATA_ROOT, PROJECTS_DIR, { workerScript: path.join(WEBAPP_ROOT, "dist-server", "windows-build-worker.mjs") }),
+    gameSkillsApiPlugin(DATA_ROOT, PROJECTS_DIR),
+    steamReleaseApiPlugin(DATA_ROOT, PROJECTS_DIR),
     readinessApiPlugin(), // 설치형 PC 앱의 OpenClaw·Codex·데이터 준비 상태
+    subscriptionAllocationPlugin(),
     backupApiPlugin(), // 서버 PC 로컬 전용 전체 프로젝트 백업·비파괴 복원
     projectsApiPlugin(),
     gddApiPlugin(),
+    chatFilesApiPlugin(PROJECTS_DIR, isLocalReq),
     chatsApiPlugin(),
     reportsApiPlugin(),
     artApiPlugin(),
@@ -5427,6 +5846,7 @@ export default async function visionViteConfig() {
   const [{ default: react }] = await Promise.all([import("@vitejs/plugin-react")]);
   const apiPlugins = visionApiPlugins();
   return {
+    define: { "import.meta.env.VE_OFFICE_MODEL": JSON.stringify(fs.existsSync(path.join(__dirname, "public/office-village/memorial.glb"))) },
     plugins: [apiPlugins[0], apiPlugins[1], react(), ...apiPlugins.slice(2)],
     server: {
       port: 5199,

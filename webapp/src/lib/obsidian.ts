@@ -1,3 +1,5 @@
+import type { ContextBlock } from "./context";
+
 // 옵시디안 볼트 연동 — 볼트의 #ve-학습 노트를 지식 라이브러리로 들여오고,
 // 산출물(GDD·보고서)은 서버가 볼트 VisionEngine/ 폴더에 자동 아카이브한다.
 
@@ -19,6 +21,7 @@ export interface ObsidianNoteInfo {
 
 export interface ObsidianNote {
   title: string;
+  sourceLine?: number;
   /** frontmatter 제거 + 위키링크 정리된 본문 */
   content: string;
   /** frontmatter agents — 있으면 PM 판정 대신 이 대상을 우선한다 */
@@ -46,8 +49,12 @@ export async function listObsidianLearnNotes(): Promise<ObsidianNoteInfo[]> {
   }
 }
 
-export async function fetchObsidianNote(relPath: string, fromSearch = false): Promise<ObsidianNote> {
-  const r = await fetch(`/api/obsidian/note?path=${encodeURIComponent(relPath)}${fromSearch ? "&from=search" : ""}`);
+export async function fetchObsidianNote(relPath: string, fromSearch = false, meetingProject?: string, searchText?: string): Promise<ObsidianNote> {
+  const query = new URLSearchParams({ path: relPath });
+  if (fromSearch) query.set("from", "search");
+  if (meetingProject !== undefined) query.set("meetingProject", meetingProject);
+  if (searchText) query.set("q", searchText);
+  const r = await fetch("/api/obsidian/note?" + query);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || "노트 읽기 실패");
   return j as ObsidianNote;
@@ -63,9 +70,11 @@ export interface ObsidianSearchHit {
 }
 
 /** 📚 사서 — 볼트 전문 검색 (제목·본문) */
-export async function searchObsidian(q: string): Promise<ObsidianSearchHit[]> {
+export async function searchObsidian(q: string, meetingProject?: string): Promise<ObsidianSearchHit[]> {
   try {
-    const r = await fetch(`/api/obsidian/search?q=${encodeURIComponent(q)}`);
+    const query = new URLSearchParams({ q });
+    if (meetingProject !== undefined) query.set("meetingProject", meetingProject);
+    const r = await fetch("/api/obsidian/search?" + query);
     if (!r.ok) return [];
     return (await r.json()).results ?? [];
   } catch {
@@ -97,23 +106,20 @@ export async function styleBlock(): Promise<string> {
   return text;
 }
 
-/** 회의 주입용 사서 블록 — 요청과 관련된 볼트 노트 상위 n건을 발췌한다 (없으면 빈 문자열) */
-export async function librarianBlock(query: string, n = 3): Promise<string> {
-  const all = await searchObsidian(query);
-  // 오너 자필 노트 우선. VE 내보내기 사본 중 "가져온 문서"(오너 원본 기획 딥리드 전문)만 예외로 보충 —
-  // GDD·회의록 사본은 이미 프롬프트에 있는 내용이라 제외.
-  const own = all.filter((h) => !h.fromExport);
-  const imported = all.filter((h) => h.fromExport && h.title.includes("가져온 문서"));
-  const hits = [...own, ...imported].slice(0, n);
-  if (hits.length === 0) return "";
-  const parts: string[] = [`[📚 옵시디언 사서 — 오너 볼트에서 찾은 관련 노트 ${hits.length}건. 기존 기획·아이디어와 모순되지 않게 참고하라]`];
-  for (const h of hits) {
+/** 회의 검색 결과를 노트별로 보존해 예산 관리자가 출처를 균등하게 고려할 수 있게 한다. */
+export async function librarianContextBlocks(query: string, project: string, n = 3): Promise<ContextBlock[]> {
+  const all = await searchObsidian(query, project);
+  const own = all.filter(hit => !hit.fromExport);
+  const imported = all.filter(hit => hit.fromExport && hit.title.includes("가져온 문서"));
+  return Promise.all([...own, ...imported].slice(0, n).map(async hit => {
+    const label = "Obsidian · " + hit.path;
     try {
-      const note = await fetchObsidianNote(h.path, true);
-      parts.push(`--- 노트: ${note.title} ---\n${note.content.slice(0, 1500)}`);
+      const note = await fetchObsidianNote(hit.path, true, project, query);
+      return { id: "obsidian:" + hit.path, label: note.sourceLine ? label + " · 줄 " + note.sourceLine : label,
+        text: note.content, priority: 90, maxTokens: 380 };
     } catch {
-      parts.push(`--- 노트: ${h.title} ---\n${h.snippet}`);
+      // 노트가 가져오는 동안 변경·삭제됐다면 색인 발췌를 전송하지 않는다.
+      return { id: "obsidian:" + hit.path, label: "Obsidian · " + hit.path, text: "", priority: 90 };
     }
-  }
-  return parts.join("\n");
+  }));
 }

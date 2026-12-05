@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const projects = [path.join(root, "webapp"), path.join(root, "desktop")];
+const projects = [path.join(root, "webapp"), path.join(root, "desktop"), path.join(root, "webapp", ".desktop-runtime")];
 const packages = new Map();
 
 function inferLicense(packageDir) {
