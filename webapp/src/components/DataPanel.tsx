@@ -1,3 +1,4 @@
+import {DocumentInvites} from "./DocumentInvites";
 import battleBalanceTemplate from "../../../templates/unity/Emberkeeper/BattleBalance.json?raw";
 import { BATTLE_BALANCE_FILE, BATTLE_TICKS, parseBattleBalance } from "../../shared/steam-design";
 import { chartSamples } from "../lib/chart-samples";
@@ -1127,7 +1128,7 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
           ) : (
             <>
               <div className="data-editor-head">
-                <code>{sel}</code>
+                <code>{sel}</code>{activeProject && base?.version && <DocumentInvites key={activeProject+"/"+sel} project={activeProject} file={sel}/> }
                 {jsonErr && <span className="data-json-err">⚠️ JSON 오류: {jsonErr.slice(0, 60)}</span>}
                 {/\.csv$/i.test(sel) && (
                   <button

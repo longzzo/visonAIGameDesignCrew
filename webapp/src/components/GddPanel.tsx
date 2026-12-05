@@ -1,3 +1,4 @@
+import {DocumentInvites} from "./DocumentInvites";
 import { useEffect, useMemo, useState } from "react";
 import type { GddChoice } from "../../shared/gdd-edit";
 import { AGENTS, AGENT_MAP } from "../lib/agents";
@@ -212,7 +213,7 @@ export function GddPanel({ full = false }: { full?: boolean } = {}) {
 
       {!collapsed && !gddEditing && !reportPreview && !gddPreview && (
         <div className="gdd-legend dim">
-          팀이 작성하는 기획서입니다 · <b>⛶ 크게</b>로 넓게 읽기 · <b>✏️</b> 직접 편집 · 대화 결과를 드래그해 반영
+          {activeProject && <DocumentInvites key={activeProject} project={activeProject} file="GDD.md"/>} 팀이 작성하는 기획서입니다 · <b>⛶ 크게</b>로 넓게 읽기 · <b>✏️</b> 직접 편집 · 대화 결과를 드래그해 반영
         </div>
       )}
       {!collapsed && gddNotice && <div className="gdd-legend" role="status">{gddNotice}</div>}

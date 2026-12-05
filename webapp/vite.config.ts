@@ -1,3 +1,4 @@
+import { documentInvites } from "./server/document-invites.ts";
 import { legacyAssetReview } from "./server/asset-report-reference.mjs";
 import { readAsset } from "./server/asset-store.mjs";
 import { assetReviewReport } from "./src/lib/asset-review-report";
@@ -1564,6 +1565,39 @@ function gddApiPlugin(): Plugin {
   return {
     name: "vision-engine-gdd-api",
     configureServer(server: ViteDevServer) {
+      const documents = documentInvites(projectDir, (project, edit) => {
+        const { readGdd, lock, commit } = gddFileAccess(project);
+        const lease = edit ? lock() : undefined;
+        try {
+          const saved = readGdd();
+          const currentVersion = gddDigest(saved);
+          if (!edit) return {ok:true, data:{content:saved,version:currentVersion}};
+          const stale = edit.conflictVersion !== undefined && edit.conflictVersion !== currentVersion;
+          const result = mergeGdd(edit.base, saved, edit.content, edit.conflictVersion === currentVersion ? edit.choices ?? {} : {});
+          if (stale || result.conflicts.length) return {ok:false,currentVersion,conflicts:result.conflicts,error:"최신 수정과 대조한 뒤 다시 저장하세요."};
+          if (Buffer.byteLength(result.markdown)>2000000) throw Error();
+          commit(saved,result.markdown);
+          return {ok:true,data:{content:result.markdown,version:gddDigest(result.markdown)}};
+        } finally { lease?.release() }
+      });
+      server.httpServer?.once("close", () => documents.close());
+      server.middlewares.use("/api/document-invites", (req,res)=>{
+        res.setHeader("Cache-Control","no-store");
+        res.setHeader("Content-Type","application/json");
+        if(req.method!=="POST" || !isLocalReq(req) || req.headers["content-type"]!=="application/json" ||
+           req.headers.forwarded || req.headers["x-forwarded-for"] ||
+           req.headers.origin!=="http://"+req.headers.host){
+          res.statusCode=403; res.end("{}"); return;
+        }
+        void (async()=>{
+          try{
+            const body=JSON.parse((await readRawBody(req,4096)).toString());
+            if(typeof body.project!=="string" || !isSafeId(body.project) || typeof body.file!=="string" ||
+              (REMOTE_READONLY && body.edit===true && body.action==="create")) throw Error();
+            res.end(JSON.stringify(await documents.manage(body.project,body.file,body)));
+          }catch{res.statusCode=400;res.end("{}")}
+        })();
+      });
       server.middlewares.use("/api/gdd", (req, res) => {
         void (async () => {
           res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -1576,29 +1610,7 @@ function gddApiPlugin(): Plugin {
             if (project !== null && (!isSafeId(project) || !fs.existsSync(path.join(projectDir(project), "project.json")))) {
               return reply(404, { ok: false, error: "기획서 프로젝트를 찾을 수 없습니다." });
             }
-            const GDD_PATH = gddPathOf(project);
-            const readGdd = () => fs.existsSync(GDD_PATH) ? fs.readFileSync(GDD_PATH, "utf-8") : EMPTY_GDD;
-            const savedTime = () => fs.existsSync(GDD_PATH) ? fs.statSync(GDD_PATH).mtimeMs : 0;
-            const commit = (original: string, next: string) => {
-              const exists = fs.existsSync(GDD_PATH);
-              if (original === next && exists) return;
-              const snapshot = project && exists ? snapshotGdd(project, original) : null;
-              try { writeTextAtomically(GDD_PATH, next); }
-              catch (error) {
-                if (snapshot) fs.rmSync(snapshot.file, { force: true });
-                throw error;
-              }
-              if (snapshot) {
-                try { pruneGddHistory(snapshot.dir); }
-                catch (error) { console.warn("[gdd] 이전 버전 정리 실패:", error); }
-              }
-              if (project) {
-                exportToVault(project, "gdd", { markdown: next });
-                notionAutoPublish(project);
-                refreshProjectContextIfEnabled(project);
-              }
-            };
-            const lock = () => acquireWorkspaceLease(path.dirname(GDD_PATH), { action: "gdd-edit", project });
+            const { GDD_PATH, readGdd, savedTime, commit, lock } = gddFileAccess(project);
 
             // 버전 목록 / 특정 버전 내용
             if (sub === "/history" && req.method === "GET") {
@@ -5857,4 +5869,31 @@ export default async function visionViteConfig() {
       allowedHosts: true,
     },
   };
+}
+
+function gddFileAccess(project:string|null){
+  const GDD_PATH = gddPathOf(project);
+  const readGdd = () => fs.existsSync(GDD_PATH) ? fs.readFileSync(GDD_PATH, "utf-8") : EMPTY_GDD;
+  const savedTime = () => fs.existsSync(GDD_PATH) ? fs.statSync(GDD_PATH).mtimeMs : 0;
+  const commit = (original: string, next: string) => {
+    const exists = fs.existsSync(GDD_PATH);
+    if (original === next && exists) return;
+    const snapshot = project && exists ? snapshotGdd(project, original) : null;
+    try { writeTextAtomically(GDD_PATH, next); }
+    catch (error) {
+      if (snapshot) fs.rmSync(snapshot.file, { force: true });
+      throw error;
+    }
+    if (snapshot) {
+      try { pruneGddHistory(snapshot.dir); }
+      catch (error) { console.warn("[gdd] 이전 버전 정리 실패:", error); }
+    }
+    if (project) {
+      exportToVault(project, "gdd", { markdown: next });
+      notionAutoPublish(project);
+      refreshProjectContextIfEnabled(project);
+    }
+  };
+  const lock = () => acquireWorkspaceLease(path.dirname(GDD_PATH), { action: "gdd-edit", project });
+  return { GDD_PATH, readGdd, savedTime, commit, lock };
 }
