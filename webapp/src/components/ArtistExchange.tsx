@@ -37,7 +37,7 @@ export function ArtistExchange({ record, image, run, mutate, full }: {
     <summary>다른 PC의 아티스트에게 요청 · 회신 가져오기</summary>
     <p>아티스트에게 요청 JSON과 팀에서 확인한 회신 도구 HTML을 전달하세요. 브라우저에서 도구를 열면 인터넷 없이 기준 이미지를 받고 회신을 만들 수 있습니다.</p>
     <button type="button" className="btn small" onClick={() => download("vision-artist.html", tool, "text/html")}>회신 도구 저장</button>
-    <label>공유할 수정 요청<textarea value={brief} maxLength={2000} onChange={event => { setBrief(event.target.value); setShare(false); }}/></label>
+    <label>공유할 수정 요청 (한 줄에 한 항목)<textarea value={brief} maxLength={2000} onChange={event => { setBrief(event.target.value); setShare(false); }}/></label>
     <label><input type="checkbox" checked={share} onChange={event => setShare(event.target.checked)} />기준 이미지 원본, 에셋 제목, 프로젝트·대장·버전 정보와 요청을 공유할 권한이 있습니다.</label>
     <button className="btn small" type="button" disabled={!share} onClick={() =>
       download("request-" + image.raster.sha256.slice(0,12) + "-" + Date.now() + ".json", JSON.stringify(makeRequest(record,image,brief)), "application/json")}>기준 시안 포함 요청 저장</button>

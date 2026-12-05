@@ -299,6 +299,14 @@ export async function approveAsset(project, id, revision, input) {
   const selected = before.candidates.find(image => image.id === input?.candidateId);
   if (!selected || input.confirmed !== true || input.styleReviewed !== true) fail("시안·참고 스타일·사용 위치를 직접 확인하고 승인하세요.");
   const restoring = input.action === "restore-version";
+  const request = selected.artRequest;
+  const items = request?.brief.split(/\r\n|[\n\r\u2028\u2029]/).filter(line => line.trim()) ?? [];
+  const needsReview = !restoring && items.length > 0;
+  const checks = input.requestReview;
+  if (needsReview && (checks?.sha !== request.sha || checks.candidateId !== selected.id ||
+      !Array.isArray(checks.items) || checks.items.length !== items.length ||
+      !items.every((_,i) => checks.items[i] === true) || !input.author?.trim?.()))
+    fail("채택하려면 검토자 이름을 적고 이 버전의 수정 요청을 모두 확인하세요.");
   if (restoring && (!previousApproval(before, selected.id) || before.approval?.candidateId === selected.id)) fail("이전에 승인한 다른 버전을 선택하세요.");
   if (!restoring && before.approval && (!selected.retouch || before.approval.candidateId === selected.id)) fail("승인할 새 리터치본을 선택하세요.");
   if (!restoring && lastReview(before, selected.id)?.action === "retouch_rejected") fail("반려된 파일을 기준으로 수정본을 새로 제출하세요.");
@@ -313,7 +321,8 @@ export async function approveAsset(project, id, revision, input) {
     if (record.approval) record.history.push({ at: Date.now(), action: "approval_superseded", approval: record.approval });
     record.status = "approved"; record.approval = { at: Date.now(), candidateId: selected.id, sha256: raster.sha256, specHash: record.specHash,
       candidateHash: sha(JSON.stringify(selected)), notes, styleReviewed: true, licenseStatus, source: "user" };
-    record.revision++; record.updatedAt = Date.now(); record.history.push({ at: record.updatedAt, action: "approved", candidateId: selected.id, notes, restored: restoring, ...decisionAuthor(input), ...reviewComparison(record, selected.id, input.comparisonBaselineId) });
+    record.revision++; record.updatedAt = Date.now(); record.history.push({ at: record.updatedAt, action: "approved", candidateId: selected.id, notes, restored: restoring,
+      ...(needsReview ? {requestReview:{sha:request.sha,count:items.length}} : {}), ...decisionAuthor(input), ...reviewComparison(record, selected.id, input.comparisonBaselineId) });
     return write(record);
   });
 }

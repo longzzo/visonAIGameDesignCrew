@@ -24,6 +24,21 @@ describe("에셋 명세·시안 검수·승인", () => {
   };
   const input = (extra = {}) => ({ kind: "candidate", consent: true, name: "test.png", base64: png(), provenance: { tool: "테스트 픽셀 생성", model: "", settings: "색상 #6de0a5", source: "테스트 전용", licenseStatus: "unknown", licenseNotes: "" }, ...extra });
   const approve = (record: any, extra = {}) => approveAsset(project, record.id, record.revision, { candidateId: record.candidates[0].id, confirmed: true, styleReviewed: true, acknowledgeLicense: true, notes: "참고와 대조함", ...extra });
+  it("요청 항목을 빠뜨리거나 다른 시안·요청의 확인을 재사용하면 승인하지 않는다", async () => {
+    let record = createAsset(project, spec({alpha:"any"}));
+    record = (await addAssetImage(project,record.id,record.revision,input())).record;
+    const sha = "a".repeat(64);
+    record = (await addAssetImage(project,record.id,record.revision,input({action:"add-retouch",
+      parentId:record.candidates[0].id, artist:"시험", notes:"수정",base64:png(true),
+      request:{sha,brief:"색상\r\n  \n테두리"}}))).record;
+    const candidateId = record.candidates[1].id;
+    const requestReview = {sha,candidateId,items:[true,true]};
+    const submit = (patch:object) => approve(record,{candidateId,author:"시험 검토자",requestReview,...patch});
+    for (const patch of [{author:" "},{requestReview:undefined}, ...[{sha:"b"},{candidateId:"x"},{items:[true]},
+      {items:[true,false]},{items:[true,"true"]}].map(p=>({requestReview:{...requestReview,...p}}))])
+      await expect(submit(patch)).rejects.toThrow("수정 요청");
+    expect((await submit({})).history.at(-1)?.requestReview).toEqual({sha,count:2});
+  });
   beforeEach(() => {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), "ve-assets-")); vi.stubEnv("VE_DATA_ROOT", temp);
     fs.mkdirSync(directory(), { recursive: true }); fs.writeFileSync(path.join(directory(), "project.json"), '{"name":"아트 검증"}');
