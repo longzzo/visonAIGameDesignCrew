@@ -20,6 +20,9 @@ test("file invite rejects stale choices, other files, forged bases, revoked and 
     method:"POST",headers:{origin,authorization:"Bearer "+url.hash.slice(1)},body:JSON.stringify(body||{})
   });
   const start=await (await post(a)).json();
+  expect(Buffer.from(start.draftKey,"base64").length).toBe(32);
+  expect((await (await post(b)).json()).draftKey).toBeUndefined();
+  expect(JSON.stringify(await manage("list"))).not.toContain(start.draftKey);
   const save={base:start.content,content:'{"hp":8,"coins":1}',signature:start.signature};
   expect((await post(b,save)).status).toBe(403);
   expect((await post(a,save,"https://evil.invalid")).status).toBe(403);

@@ -76,7 +76,8 @@ export function documentInvites(directory:(project:string)=>string, gdd:Access) 
       if(!result.ok) return reply(409,result);
       if(saving) item.lastSaved=Date.now();
       const {identity:_,...info}=item;
-      reply(200,{...info,...result.data,signature:sign(item.id,result.data.content!)});
+      const draftKey=item.edit ? createHmac("sha256",secret).update("draft:"+item.id).digest("base64") : undefined;
+      reply(200,{...info,...result.data,draftKey,signature:sign(item.id,result.data.content!)});
     } catch { reply(422,{error:"파일 형식, 잠금 또는 프로젝트 상태를 확인하세요."}); }
   });
   server.requestTimeout=30000;

@@ -65,7 +65,7 @@ function table(){
   input.setAttribute("aria-label",name);tr.insertCell().append(input);
   const delta=tr.insertCell();
   if(battle){bar.max=ticks.max;bar.setAttribute("aria-label",name+" 예고 시간");tr.cells[0].append(bar)}
-  input.oninput=()=>refresh(true);
+  input.oninput=()=>{refresh(true);backup()};
   return {c,input,bar,delta,start};
  });
  function refresh(changed){
