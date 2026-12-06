@@ -814,7 +814,8 @@ function MergedBattlePreview({ conflict, choices, project, baseline }: {
     <p>아래 편집기는 내 초안입니다. 다시 편집하면 충돌 선택이 초기화됩니다.</p>
   </section>;
 }
-type DraftCopy = { base: KitDataVersion; content: string };
+type DataView = "chart" | "edit";
+type DraftCopy = { base: KitDataVersion; content: string; viewMode?: DataView };
 
 import { SceneOwner } from "./SceneOwner";
 
@@ -837,7 +838,7 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
   const [notice, setNotice] = useState("");
   const [conflict, setConflict] = useState<ConflictedEdit | null>(null);
   const [choices, setChoices] = useState<Record<string, "mine" | "saved">>({});
-  const [viewMode, setViewMode] = useState<"chart" | "edit">("chart");
+  const [viewMode, setViewMode] = useState<DataView>("chart");
   const editNumber = useRef(0);
   const openNumber = useRef(0);
   const dirty = !!base && content !== base.content;
@@ -896,7 +897,7 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
       setBase(draft?.base ?? data);
       setContent(draft?.content ?? data.content ?? "");
       if (draft) {
-        setViewMode("edit");
+        setViewMode(draft.viewMode === "chart" ? "chart" : "edit");
         setNotice(data.version === draft.base.version ? "이 탭의 저장 전 변경을 다시 열었습니다." : "동료가 파일을 바꿨습니다. 저장할 때 변경을 비교합니다.");
       }
       checkJson(path, draft?.content ?? data.content ?? "");
@@ -905,7 +906,7 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
       if (draft) {
         setBase(draft.base);
         setContent(draft.content);
-        setViewMode("edit");
+        setViewMode(draft.viewMode === "chart" ? "chart" : "edit");
         setNotice("서버를 열지 못했습니다. 이 탭에 남긴 변경을 다시 열었습니다.");
         checkJson(path, draft.content);
       } else setNotice(error instanceof Error ? error.message : "데이터 파일 읽기 실패");
@@ -965,6 +966,14 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
     };
   }, [activeProject, sel, base, opening, saving, conflict, dirty]);
 
+  const persistDraft = (value: string, mode: DataView) => {
+    if (!sel || !base) return;
+    try {
+      if (value === base.content) sessionStorage.removeItem(draftKey(sel));
+      else sessionStorage.setItem(draftKey(sel), JSON.stringify({ base, content: value, viewMode: mode }));
+    } catch { setNotice("이 탭의 임시 저장 공간을 사용할 수 없습니다. 저장을 마칠 때까지 화면을 열어 두세요."); }
+  };
+
   const onEdit = (value: string) => {
     editNumber.current++;
     if (!sel || !base) return;
@@ -972,10 +981,7 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
     setConflict(null);
     setChoices({});
     checkJson(sel, value);
-    try {
-      if (value === base.content) sessionStorage.removeItem(draftKey(sel));
-      else sessionStorage.setItem(draftKey(sel), JSON.stringify({ base, content: value }));
-    } catch { setNotice("이 탭의 임시 저장 공간을 사용할 수 없습니다. 저장을 마칠 때까지 화면을 열어 두세요."); }
+    persistDraft(value, viewMode);
   };
 
   const save = async () => {
@@ -1137,7 +1143,11 @@ function ProjectDataPanel({ activeProject }: { activeProject: string }) {
                   <button
                     className={`btn tiny ${viewMode === "chart" ? "primary" : ""}`}
                     style={{ marginLeft: "auto" }}
-                    onClick={() => setViewMode(viewMode === "chart" ? "edit" : "chart")}
+                    onClick={() => {
+                      const mode = viewMode === "chart" ? "edit" : "chart";
+                      setViewMode(mode);
+                      if (dirty && !saving && !opening && !conflict) persistDraft(content, mode);
+                    }}
                     title="수치를 곡선으로 한눈에 / 원본 편집 전환"
                   >
                     {viewMode === "chart" ? "원본 편집" : "밸런스 표·차트"}
