@@ -1605,6 +1605,39 @@ handleTrusted("ve:codexLogin", async () => {
     return { ok: false, error: String(error?.message || error).slice(0, 200) };
   }
 });
+let claudeLoginWindow = null;
+function openWindowsClaudeLogin(env) {
+  if (claudeLoginWindow) return claudeLoginWindow;
+  const command = [
+    "$Host.UI.RawUI.WindowTitle = 'Vision Engine - Claude Login'",
+    "& $env:VE_CLAUDE_CLI auth login --claudeai",
+    "if ($LASTEXITCODE -ne 0) { Read-Host 'Claude 로그인에 실패했습니다. 위 오류를 확인하고 Enter를 누르세요' }",
+  ].join("; ");
+  const encoded = Buffer.from(command, "utf16le").toString("base64");
+  const powershell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const launcher = [
+    "$ErrorActionPreference = 'Stop'",
+    "$p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoLogo','-NoProfile','-EncodedCommand','" + encoded + "' -WindowStyle Normal -PassThru",
+    "[Console]::WriteLine($p.Id)",
+    "$p.WaitForExit()",
+  ].join("; ");
+  const host = spawn(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", launcher],
+    { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], cwd: os.homedir(), env });
+  claudeLoginWindow = new Promise(resolve => {
+    let pidText = "";
+    host.stdout.on("data", chunk => {
+      pidText += chunk.toString();
+      if (/^\d+\r?\n$/.test(pidText)) resolve({ ok: true, message: "Claude 로그인 창이 열려 있습니다. 브라우저나 ‘Vision Engine - Claude Login’ 창에서 로그인한 뒤 연결 상태를 다시 확인하세요." });
+    });
+    const closed = () => {
+      claudeLoginWindow = null;
+      resolve({ ok: false, error: "Windows에서 Claude 로그인 창을 열지 못했습니다. PowerShell에서 claude auth login --claudeai 를 실행하세요." });
+    };
+    host.once("error", () => resolve({ ok: false, error: "Windows PowerShell을 시작할 수 없습니다. 터미널에서 claude auth login --claudeai 를 실행하세요." }));
+    host.once("close", closed);
+  });
+  return claudeLoginWindow;
+}
 handleTrusted("ve:claudeLogin", async () => {
   const cli = findClaudeExecutable();
   if (!cli) {
@@ -1618,16 +1651,9 @@ handleTrusted("ve:claudeLogin", async () => {
         || /^CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY)$/i.test(key)
         || /^(?:AWS_|AMAZON_BEDROCK_|VERTEX_)/i.test(key)) delete env[key];
     }
-    if (process.platform === "win32") {
-      const child = spawn("powershell.exe", [
-        "-NoLogo", "-NoProfile", "-NoExit", "-Command",
-        "& $env:VE_CLAUDE_CLI auth login --claudeai; Write-Host ''; Write-Host 'Claude 구독 로그인 확인 후 이 창을 닫으세요.'",
-      ], { windowsHide: false, detached: true, stdio: "ignore", env });
-      child.unref();
-    } else {
-      const child = spawn(cli, ["auth", "login", "--claudeai"], { detached: true, stdio: "ignore", env });
-      child.unref();
-    }
+    if (process.platform === "win32") return await openWindowsClaudeLogin(env);
+    const child = spawn(cli, ["auth", "login", "--claudeai"], { detached: true, stdio: "ignore", env });
+    child.unref();
     return { ok: true };
   } catch (error) {
     return { ok: false, error: String(error?.message || error).slice(0, 200) };
