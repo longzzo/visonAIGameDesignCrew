@@ -32,13 +32,28 @@ async function check(files){
  const result={version:"__VERSION__",scope:"desktop-report-consistency",pinned,errors,consistent:false,installedOnAnotherPc:"unverified",collaboration:"unverified",approved:false};
  if(!pf)errors.push("설치 전 점검 기록이 없습니다.");
  if(!rf)errors.push("데스크톱 설치 시험 기록이 없습니다. 전체 시험은 별도 검수 대상입니다.");
- if(!pf||!rf)return result;
  async function read(f){
   if(!f.size||f.size>1048576)throw Error();
   const b=await f.arrayBuffer();
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),v=>v.toString(16).padStart(2,"0")).join("");
   return [JSON.parse(new TextDecoder().decode(b)),digest];
  }
+ const failures=[...root].filter(([name])=>/^windows-qa-failure-.*\.json$/.test(name)).map(([,file])=>file);
+ if(failures.length>128)throw Error();
+ const stages={preflight:"설치 전 점검",desktop:"데스크톱 설치 시험",full:"전체 설치 시험"};
+ const unresolved=new Set();
+ for(const file of failures){
+  const [failure]=await read(file);
+  const time=Date.parse(failure?.finishedAt);
+  if(!rf||!Number.isFinite(time)||Math.max(time,file.lastModified)>=rf.lastModified){
+   const mode=failure?.mode;
+   unresolved.add(Object.hasOwn(stages,mode)?stages[mode]:"단계 미기록");
+  }
+ }
+ for(const stage of unresolved){
+  errors.push(stage+" 실패 기록이 있습니다. 시험 PC에서 windows-qa-failure 파일의 오류를 확인하고 해당 시험을 다시 실행하세요.");
+ }
+ if(!pf||!rf)return result;
  const [p,ps]=await read(pf),[r,rs]=await read(rf);
  result.records={preflight:ps,desktop:rs};
  if(p.stage!=="preflight"||p.readyForDesktopTest!==true||p.installerExecuted!==false||
@@ -46,15 +61,6 @@ async function check(files){
  if([p.expectedInstallerSha256,p.installerSha256].some(h=>typeof h!=="string"||h.toLowerCase()!==pinned.installer))errors.push("사전 점검의 설치 파일 지문 불일치");
  if(typeof p.installer!=="string"||p.installer!==r.installer)errors.push("같은 위치에서 점검한 설치 파일인지 확인하세요.");
  if(!pf.lastModified||rf.lastModified<=pf.lastModified)errors.push("점검 이후 새로 실행한 결과인지 확인하세요.");
- const failures=[...root].filter(([n])=>/^windows-qa-failure-.*\.json$/.test(n)).map(([,f])=>f);
- if(failures.length>128)throw Error();
- for(const f of failures){
-  const [failure]=await read(f);
-  const time=Date.parse(failure.finishedAt);
-  if(!Number.isFinite(time)||Math.max(time,f.lastModified)>=rf.lastModified){
-   errors.push("성공 기록 이후 실패했거나 실패 시점을 확인할 수 없습니다. 최근 실패를 해결하고 시험을 다시 실행하세요.");break;
-  }
- }
  if(r.scope!=="desktop-only"||r.ok!==false||r.downloadedWindowsWorker?.standalone!==false)errors.push("데스크톱 단독 보고서 형식 불일치");
  const fullOnly=["시험 성공 기록","전체 Windows 시험 범위","작업 PC 도구 단독 실행·시험 프로젝트 검사"];
  errors.push(...windowsEvidenceFailures(r,pinned.installer,pinned.app).filter(s=>!fullOnly.includes(s)));
