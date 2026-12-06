@@ -13,7 +13,8 @@ function GeminiForm({initial,close:unmount}:{initial:Attachment[];close:()=>void
   const key=useRef<HTMLInputElement>(null);
   const [files,setFiles]=useState(initial);
   const [prompt,setPrompt]=useState(initial.length?"첨부 1은 기준 시안, 첨부 2는 리터치입니다. 실제로 보이는 차이와 가독성 문제를 한국어로 설명해 주세요. 확인할 수 없는 점은 따로 적어 주세요.":"");
-  const [saved,setSaved]=useState(false);
+  const [saved,setSaved]=useState<boolean>();
+  const operation=useRef(0);
   const [busy,setBusy]=useState(false);
   const [removing,setRemoving]=useState(false);
   const [models,setModels]=useState<string[]>([]);
@@ -22,24 +23,34 @@ function GeminiForm({initial,close:unmount}:{initial:Attachment[];close:()=>void
   const [message,setMessage]=useState("");
   async function run(action:string){
     const invoke=api();
-    if(!invoke)return;
+    if(!invoke || (action!=="status" && saved===undefined))return;
+    const token=++operation.current;
     setBusy(true);setMessage("처리 중…");
     try{
       const data=await invoke({action,...(action==="save"?{key:key.current?.value.trim()}:action==="review"?
         {prompt,model,consent:true,files:files.map(({mime,data})=>({mime,data}))}:{})});
+      if(token!==operation.current)return;
       if(data.error)throw Error(data.error);
+      if(["status","save","remove"].includes(action) && typeof data.saved!=="boolean")
+        throw Error("Gemini 키 등록 상태를 확인할 수 없습니다.");
       if(data.saved!==undefined){setSaved(data.saved);setModels([]);setModel("");setRemoving(false)}
       if(data.models){setModels(data.models);setModel("")}
       if(data.text)setResult({...data,version:model+" · 실제 판본 "+data.version});
       setMessage(data.cancelled?"전송을 취소했습니다.":action==="save"?"이 PC에 저장했습니다. Google 응답은 아직 확인하지 않았습니다.":
         action==="remove"?"이 프로필에서 키를 삭제했습니다. Google에서 발급한 키는 별도로 폐기하세요.":
         data.models?"모델 "+data.models.length+"개 · 목록에 있어도 첨부 지원과 계정 한도는 다를 수 있습니다."+(data.more?" 첫 1,000개에서 검색했습니다.":""):"");
-    }catch(e){setMessage(e instanceof Error?e.message:"처리 실패")}
-    finally{if(key.current)key.current.value="";setBusy(false)}
+    }catch(e){
+      if(token!==operation.current)return;
+      if(["status","save","remove"].includes(action)){
+        setSaved(undefined);setModels([]);setModel("");setRemoving(false);
+      }
+      setMessage(e instanceof Error?e.message:"처리 실패");
+    }
+    finally{if(token===operation.current){if(key.current)key.current.value="";setBusy(false)}}
   }
   useEffect(()=>{
     const d=modal.current!;d.showModal();void run("status");
-    return ()=>d.close();
+    return ()=>{operation.current++;d.close()};
   },[]);
   const supported=files.every(f=>["image/png","image/jpeg","application/pdf"].includes(f.mime)) &&
     files.reduce((n,f)=>n+f.data.length*3/4-(f.data.match(/=+$/)?.[0].length||0),0)<=limit;
@@ -63,9 +74,10 @@ function GeminiForm({initial,close:unmount}:{initial:Attachment[];close:()=>void
       <button type="button" className="btn small" disabled={busy} onClick={close}>닫기 · 결과는 자동 저장되지 않습니다</button>
       {!api()?<p>Windows 데스크톱 앱의 로컬 작업 화면에서 사용하세요.</p>:<>
         <span>선택형 Google API입니다. 구독 한도와 별개이며 자동 배정에 쓰지 않습니다. 무료 이용 시 자료가 제품 개선에 사용될 수 있습니다. 전송 전에 이용 조건을 확인하세요.</span><a className="btn" href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noreferrer">Google 요금·데이터 정책 열기 ↗</a>
-        <span>{saved?"키 등록됨 · 이 Windows 계정의 앱 프로필에 암호화해 보관":"키 없음 · 다른 앱 기능은 그대로 사용할 수 있습니다."}</span>
-        <input className="dialog-input" ref={key} disabled={busy} type="password" autoComplete="new-password" aria-label="Gemini API 키" placeholder="Google AI Studio에서 받은 키"/>
-        <div><button className="btn" disabled={busy} onClick={()=>void run("save")}>{saved?"키 교체":"키 저장"}</button>{" "}
+        <span>{saved===undefined?(busy?"Gemini 키 확인 중":"Gemini 키 상태 미확인"):saved?"키 등록됨 · 이 Windows 계정의 앱 프로필에 암호화해 보관":"키 없음 · 다른 앱 기능은 그대로 사용할 수 있습니다."}</span>
+        {saved===undefined&&!busy&&<button className="btn" onClick={()=>void run("status")}>Gemini 키 상태 다시 확인</button>}
+        <input className="dialog-input" ref={key} disabled={busy||saved===undefined||removing} type="password" autoComplete="new-password" aria-label="Gemini API 키" placeholder="Google AI Studio에서 받은 키"/>
+        <div><button className="btn" disabled={busy||saved===undefined||removing} onClick={()=>void run("save")}>{saved?"키 교체":"키 저장"}</button>{" "}
           {saved&&<button className="btn" disabled={busy} onClick={()=>removing?void run("remove"):setRemoving(true)}>{removing?"이 프로필의 키 삭제 확인":"키 삭제"}</button>}
           {removing&&<button className="btn" disabled={busy} onClick={()=>setRemoving(false)}>취소</button>}</div>
         <button className="btn" disabled={!saved||busy||removing} onClick={()=>void run("models")}>Google에서 모델 목록 조회</button>
@@ -82,7 +94,7 @@ function GeminiForm({initial,close:unmount}:{initial:Attachment[];close:()=>void
         {files.map((file,i)=><span key={i}>{i+1}. {file.name}</span>)}
         {!!files.length&&<button className="btn small" disabled={busy} onClick={()=>setFiles([])}>첨부 비우기</button>}
         {!supported&&<span role="alert">지원 형식과 크기를 확인하세요.</span>}
-        <button className="btn primary" disabled={busy||removing||!model||!prompt.trim()||!supported} onClick={()=>void run("review")}>Google 전송 전 확인</button>
+        <button className="btn primary" disabled={busy||!saved||removing||!model||!prompt.trim()||!supported} onClick={()=>void run("review")}>Google 전송 전 확인</button>
         <span role="status">{message}</span>
         {result?.text&&<>
           <strong>마지막 응답 · {result.complete?"응답 종료":"미완료 · 일부 응답"}</strong>

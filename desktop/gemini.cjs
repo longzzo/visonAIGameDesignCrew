@@ -72,7 +72,13 @@ function createGemini({directory,storage,confirm,send=fetch}){
     busy=true;
     try{
       const file=path.join(directory(),"gemini-key.bin");
-      const saved=fs.existsSync(file);
+      let saved=false;
+      try{
+        if(!fs.statSync(file).isFile())refuse("Gemini 키 저장 위치를 확인하세요.");
+        saved=true;
+      }catch(error){
+        if(error.code!=="ENOENT")refuse("Gemini 키 저장 위치를 확인하세요.");
+      }
       if(body.action==="status")return {saved};
       if(body.action==="remove"){
         if(saved)fs.unlinkSync(file);

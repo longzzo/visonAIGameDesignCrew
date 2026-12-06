@@ -48,3 +48,17 @@ test("manual review boundaries with simulated provider and storage",{skip:proces
   assert.ok((await run(body)).error);
   assert.equal(calls.length,3);
 });
+
+test("키 저장 경로 오류와 미등록을 구분하고 복구 후 다시 조회한다",async t=>{
+  const path=require("node:path");
+  const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ve-gemini-status-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const entry=path.join(dir,"gemini-key.bin");
+  const run=createGemini({directory:()=>dir});
+  fs.mkdirSync(entry);
+  assert.deepEqual(await run({action:"status"}),{error:"Gemini 키 저장 위치를 확인하세요."});
+  fs.rmdirSync(entry);
+  assert.deepEqual(await run({action:"status"}),{saved:false});
+  fs.writeFileSync(entry,"test marker");
+  assert.deepEqual(await run({action:"status"}),{saved:true});
+});
