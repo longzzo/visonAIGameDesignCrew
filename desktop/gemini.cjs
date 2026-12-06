@@ -65,6 +65,15 @@ function partsOf(input) {
   return parts;
 }
 
+function keyFilePresent(file,provider){
+  try{
+    if(fs.statSync(file).isFile())return true;
+  }catch(error){
+    if(error.code==="ENOENT")return false;
+  }
+  refuse(provider+" 키 저장 위치를 확인하세요.");
+}
+
 function createGemini({directory,storage,confirm,send=fetch}){
   let busy=false, catalog=new Set(), catalogKey="";
   return async function handle(body){
@@ -72,13 +81,7 @@ function createGemini({directory,storage,confirm,send=fetch}){
     busy=true;
     try{
       const file=path.join(directory(),"gemini-key.bin");
-      let saved=false;
-      try{
-        if(!fs.statSync(file).isFile())refuse("Gemini 키 저장 위치를 확인하세요.");
-        saved=true;
-      }catch(error){
-        if(error.code!=="ENOENT")refuse("Gemini 키 저장 위치를 확인하세요.");
-      }
+      const saved=keyFilePresent(file,"Gemini");
       if(body.action==="status")return {saved};
       if(body.action==="remove"){
         if(saved)fs.unlinkSync(file);
@@ -147,7 +150,7 @@ function createNvidiaVault({directory,storage}){
         const name=file();
         if(saving&&body.action!=="status")return {error:"개인 키가 저장되는 중입니다."};
         if(body.action==="remove"){
-          if(fs.existsSync(name))fs.unlinkSync(name);
+          if(keyFilePresent(name,"NVIDIA"))fs.unlinkSync(name);
         }else if(body.action==="save"){
           if(!ready())return {error:"Windows 보호 저장소를 사용할 수 없습니다."};
           if(typeof body.key!=="string"||!/^[!-~]{16,512}$/.test(body.key))return {error:"공백 없이 키를 입력하세요."};
@@ -158,7 +161,7 @@ function createNvidiaVault({directory,storage}){
             fs.renameSync(tmp,name);
           }finally{saving=false;if(fs.existsSync(tmp))fs.unlinkSync(tmp)}
         }else if(body.action!=="status")return {error:"지원하지 않는 작업입니다."};
-        return {saved:fs.existsSync(name)};
+        return {saved:keyFilePresent(name,"NVIDIA")};
       }catch{return {error:"개인 키 저장소에 접근할 수 없습니다."}}
     }
   };

@@ -33,3 +33,19 @@ test("a failed replacement preserves the key; deletion cancels an in-progress re
   finish();
   await assert.rejects(read);
 });
+
+test("개인 NVIDIA 키 경로 오류를 등록 여부와 구분한다",async t=>{
+  const path=require("node:path");
+  const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ve-nvidia-status-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const entry=path.join(dir,"nvidia-personal.bin");
+  const vault=createNvidiaVault({directory:()=>dir});
+  fs.mkdirSync(entry);
+  assert((await vault.manage({action:"status"})).error);
+  assert((await vault.manage({action:"remove"})).error);
+  assert(fs.statSync(entry).isDirectory());
+  fs.rmdirSync(entry);
+  assert.deepEqual(await vault.manage({action:"status"}),{saved:false});
+  fs.writeFileSync(entry,"fixture");
+  assert.deepEqual(await vault.manage({action:"status"}),{saved:true});
+});

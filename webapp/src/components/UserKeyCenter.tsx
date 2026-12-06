@@ -46,23 +46,32 @@ function PersonalNim({refresh}:{refresh:()=>Promise<void>}){
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const [remove,setRemove]=useState(false);
+  const request=useRef(0);
   async function manage(action:string){
+    if(action!=="status"&&saved===undefined)return;
+    const token=++request.current;
     setBusy(true);setError("");
     try{
       const r=await personalKey!({action,...(action==="save"?{key:key.trim()}:{})});
-      if(r.error){setError(r.error);return}
-      setSaved(r.saved);setKey("");setRemove(false);
+      if(token!==request.current)return;
+      if(r.error || typeof r.saved!=="boolean")throw Error(r.error || "개인 NVIDIA 키 상태를 확인할 수 없습니다.");
+      setSaved(r.saved);
       if(action!=="status")await refresh();
-    }catch{setError("Windows 개인 저장소를 확인하세요.")}
-    finally{setBusy(false)}
+    }catch(e){
+      if(token!==request.current)return;
+      setSaved(undefined);setError(e instanceof Error?e.message:"Windows 개인 저장소를 확인하세요.");
+    }finally{
+      if(token===request.current){setKey("");setRemove(false);setBusy(false)}
+    }
   }
-  useEffect(()=>{void manage("status")},[]);
+  useEffect(()=>{void manage("status");return ()=>{request.current++}},[]);
   return <section className="onb-ready min-w-0" aria-label="개인 NVIDIA 키">
-    <b>개인 NVIDIA · {saved===undefined?"상태 미확인":saved?"저장됨 · 응답 미확인":"미등록"}</b>
+    <b>개인 NVIDIA · {saved===undefined?(busy?"확인 중":"상태 미확인"):saved?"저장됨 · 응답 미확인":"미등록"}</b>
     <p className="onb-p dim">build.nvidia.com에서 키와 평가 조건을 확인하세요. 이 Windows 계정에 암호화해 보관합니다. 팀의 OpenClaw 키와 이미지 생성 설정은 바뀌지 않습니다.</p>
-    <input type="password" aria-label="개인 NVIDIA 키 입력" autoComplete="off" className="onb-key w-full min-w-0" placeholder="이 프로필에서 사용할 NVIDIA 키" value={key} disabled={busy||remove} maxLength={512} onChange={e=>setKey(e.target.value)}/>
+    <input type="password" aria-label="개인 NVIDIA 키 입력" autoComplete="off" className="onb-key w-full min-w-0" placeholder="이 프로필에서 사용할 NVIDIA 키" value={key} disabled={busy||remove||saved===undefined} maxLength={512} onChange={e=>setKey(e.target.value)}/>
     <div className="flex flex-wrap gap-2">
-      <button className="btn small" type="button" disabled={busy||remove||!key.trim()} onClick={()=>manage("save")}>{saved?"개인 키 교체":"개인 키 저장"}</button>
+      <button className="btn small" type="button" disabled={busy||remove||saved===undefined||!key.trim()} onClick={()=>manage("save")}>{saved?"개인 키 교체":"개인 키 저장"}</button>
+      {saved===undefined&&!busy&&<button className="btn small" type="button" onClick={()=>manage("status")}>개인 NVIDIA 키 상태 다시 확인</button>}
       {saved&&<button className="btn small" type="button" disabled={busy} onClick={()=>remove?manage("remove"):setRemove(true)}>{remove?"이 PC에서 삭제 확인":"개인 키 삭제"}</button>}
       {remove&&<button type="button" disabled={busy} onClick={()=>setRemove(false)}>취소</button>}
     </div>
