@@ -1,0 +1,85 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<title>비전엔진 설치 결과 대조</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:auto;max-width:1120px;background:#101723;color:#eef3fc;padding:clamp(14px,3vw,40px);font:16px/1.6 "Malgun Gothic",sans-serif}
+h1,h2,p{margin:0 0 .6rem}h1{font-size:clamp(24px,4vw,36px)}h2{font-size:22px}header small,strong{color:#86e5db}
+section,footer{padding:clamp(14px,2.4vw,28px);background:#192437;border:1px solid #394961;border-radius:16px;margin-top:18px}
+label{display:block;margin-top:10px}input,textarea,select,button{font:inherit;padding:.45rem .7rem;border:1px solid #788ca8;border-radius:7px;background:#101928;color:inherit;max-width:100%}
+textarea,input[type=range]{width:100%;display:block}textarea{resize:vertical}input[type=range]{padding:0;accent-color:#67e0ce;height:34px}
+button{background:#8de9db;color:#101723;cursor:pointer;margin-top:16px;font-weight:bold}
+:focus-visible{outline:3px solid #ffd884;outline-offset:2px}
+canvas{display:block;width:100%;max-height:48vh;object-fit:contain;background:#080e17;border-radius:8px}
+.opts{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:12px}
+.tip{color:#c6d3e8}.tag{color:#ffdb91}summary{cursor:pointer}code{overflow-wrap:anywhere}
+</style>
+<header><small>VISION ENGINE · __VERSION__ · I04</small><h1>Windows 설치 결과 대조</h1>
+<p>시험 폴더의 기록을 이 브라우저에서만 읽습니다. 프로그램을 설치하거나 자료를 전송하지 않습니다.</p></header>
+<section><h2>시험한 PC에서 열기</h2>
+<ol><li>기존 앱과 자료가 없는 별도 Windows PC에서 사내 점검 ZIP을 풀고 ‘설치 전 점검’을 실행하세요.</li><li>점검에 통과하면 같은 폴더의 ‘데스크톱 설치 시험’을 실행하세요. 이 시험은 프로그램을 설치한 후 제거합니다.</li><li>기록을 옮기거나 이름을 바꾸지 말고 같은 폴더를 선택하세요. 설치 파일은 읽지 않습니다.</li></ol>
+<p class="tag">설치 파일 서명 상태 · __SIGNATURE__. 사내 보안 정책이 실행을 막으면 관리자에게 확인하세요.</p>
+<label>시험 폴더 선택 <input type="file" webkitdirectory id="folder"></label></section>
+<section><h2>대조 결과</h2><p id="feedback" role="status">시험 폴더를 선택하세요.</p><ul id="list"></ul>
+<p class="tip">파일 수정 시각과 기록에 적힌 지문을 대조합니다. 기록의 진위, 다른 PC 사용 여부, 개발 도구 미설치와 두 PC 협업은 증명하지 못합니다. 자동 승인되지 않습니다.</p>
+<button id="save" disabled>경로·계정명을 제외한 결과 저장</button></section>
+<script>
+__EVIDENCE_RULES__
+const pinned=__PINNED__;
+async function check(files){
+ const root=new Map(files.filter(f=>f.webkitRelativePath.split("/").length===2).map(f=>[f.name.toLowerCase(),f]));
+ const pf=root.get("windows-preflight.json");
+ const rf=root.get("windows-desktop-report.json");
+ const errors=[];
+ const result={version:"__VERSION__",scope:"desktop-report-consistency",pinned,errors,consistent:false,installedOnAnotherPc:"unverified",collaboration:"unverified",approved:false};
+ if(!pf)errors.push("설치 전 점검 기록이 없습니다.");
+ if(!rf)errors.push("데스크톱 설치 시험 기록이 없습니다. 전체 시험은 별도 검수 대상입니다.");
+ if(!pf||!rf)return result;
+ async function read(f){
+  if(!f.size||f.size>1048576)throw Error();
+  const b=await f.arrayBuffer();
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),v=>v.toString(16).padStart(2,"0")).join("");
+  return [JSON.parse(new TextDecoder().decode(b)),digest];
+ }
+ const [p,ps]=await read(pf),[r,rs]=await read(rf);
+ result.records={preflight:ps,desktop:rs};
+ if(p.stage!=="preflight"||p.readyForDesktopTest!==true||p.installerExecuted!==false||
+  ![p.existingShortcuts,p.activeAppPids].every(x=>Array.isArray(x)&&x.length===0))errors.push("기존 설치·실행 또는 사전 점검 불일치");
+ if([p.expectedInstallerSha256,p.installerSha256].some(h=>typeof h!=="string"||h.toLowerCase()!==pinned.installer))errors.push("사전 점검의 설치 파일 지문 불일치");
+ if(typeof p.installer!=="string"||p.installer!==r.installer)errors.push("같은 위치에서 점검한 설치 파일인지 확인하세요.");
+ if(!pf.lastModified||rf.lastModified<=pf.lastModified)errors.push("점검 이후 새로 실행한 결과인지 확인하세요.");
+ const failures=[...root].filter(([n])=>/^windows-qa-failure-.*\.json$/.test(n)).map(([,f])=>f);
+ if(failures.length>128)throw Error();
+ for(const f of failures){
+  const [failure]=await read(f);
+  const time=Date.parse(failure.finishedAt);
+  if(!Number.isFinite(time)||Math.max(time,f.lastModified)>=rf.lastModified){
+   errors.push("성공 기록 이후 실패했거나 실패 시점을 확인할 수 없습니다. 최근 실패를 해결하고 시험을 다시 실행하세요.");break;
+  }
+ }
+ if(r.scope!=="desktop-only"||r.ok!==false||r.downloadedWindowsWorker?.standalone!==false)errors.push("데스크톱 단독 보고서 형식 불일치");
+ const fullOnly=["시험 성공 기록","전체 Windows 시험 범위","작업 PC 도구 단독 실행·시험 프로젝트 검사"];
+ errors.push(...windowsEvidenceFailures(r,pinned.installer,pinned.app).filter(s=>!fullOnly.includes(s)));
+ if(r.downloadedWindowsWorker?.sha256!==pinned.worker)errors.push("이번 설치 파일의 작업 PC 도구와 다릅니다.");
+ result.workerNodeDetected=p.workerNodeAvailable===true;
+ if(p.workerNodeAvailable!==false)errors.push("Node.js가 감지되었거나 사전 점검에 감지 결과가 없습니다. 기본 도구 없는 환경을 별도로 확인하세요.");
+ result.consistent=!errors.length;
+ return result;
+}
+const el=id=>document.getElementById(id);
+let serial=0,report;
+el('folder').onchange=async event=>{
+ const turn=++serial;report=null;el('save').disabled=true;el('list').replaceChildren();el('feedback').textContent="대조 중…";
+ try{
+  const next=await check(Array.from(event.target.files));
+  if(turn!==serial)return;
+  report=next;
+  el('feedback').textContent=report.consistent?"데스크톱 단독 기록 일치 · 다른 PC와 시험 환경 확인 대기":"확인 필요 · 미완료";
+  for(const text of report.errors){const line=document.createElement('li');line.textContent=text;el('list').append(line)}
+  el('save').disabled=false;
+ }catch{if(turn===serial)el('feedback').textContent="기록을 읽을 수 없습니다. 원본 폴더와 JSON을 확인하세요."}
+};
+el('save').onclick=()=>{
+ if(!report)return;
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));a.download="설치-대조-__VERSION__.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+</script></html>
+

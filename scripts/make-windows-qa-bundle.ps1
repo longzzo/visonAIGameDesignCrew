@@ -116,6 +116,21 @@ try {
       'check.ps1' = $launcher.Replace('__INSTALLER__', $name).Replace('__HASH__', $hash)
       '읽어보기.md' = $guide
     }
+    if ($report.packageVerification.workerSha256) {
+      $pins = [ordered]@{
+        installer = $hash
+        worker = $report.packageVerification.workerSha256
+        app = $report.packageVerification.appSha256
+      }
+      foreach ($digest in $pins.Values) {
+        if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw "점검 도구에 사용할 파일 지문이 올바르지 않습니다." }
+      }
+      $template = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-desktop-check.template.html'))
+      $rules = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../webapp/shared/windows-evidence.mjs')) -replace '(?m)^export function ', 'function '
+      $signature = if ($report.packageVerification.installerSignature -eq 'Valid') { '유효' } elseif ($report.packageVerification.installerSignature -eq 'NotSigned') { '미서명' } else { '확인 필요' }
+      $texts['check-desktop.html'] = $template.Replace('__VERSION__', $version).Replace('__SIGNATURE__', $signature).Replace('__PINNED__', ($pins | ConvertTo-Json -Compress)).Replace('__EVIDENCE_RULES__', $rules)
+      $texts['읽어보기.md'] += [Environment]::NewLine + '데스크톱 설치 시험 후 check-desktop.html을 열고 시험 폴더를 선택하세요. 다른 PC에서 실제로 설치했는지는 담당자가 최종 확인합니다.'
+    }
     $launchers = [ordered]@{
       '설치 전 점검.cmd' = ''
       '전체 설치 시험.cmd' = ' -InstallTest'
