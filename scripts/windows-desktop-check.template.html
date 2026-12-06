@@ -59,6 +59,9 @@ async function check(files){
  const fullOnly=["시험 성공 기록","전체 Windows 시험 범위","작업 PC 도구 단독 실행·시험 프로젝트 검사"];
  errors.push(...windowsEvidenceFailures(r,pinned.installer,pinned.app).filter(s=>!fullOnly.includes(s)));
  if(r.downloadedWindowsWorker?.sha256!==pinned.worker)errors.push("이번 설치 파일의 작업 PC 도구와 다릅니다.");
+ const tools=["node","ollama","openclaw","codex","claude"];
+ result.pathTools=Object.fromEntries(tools.map(name=>[name,typeof p.pathTools?.[name]==="boolean"?p.pathTools[name]:null]));
+ if(result.pathTools.node!==null && result.pathTools.node!==p.workerNodeAvailable)errors.push("Node.js 실행 경로 점검 결과가 서로 다릅니다.");
  result.workerNodeDetected=p.workerNodeAvailable===true;
  if(p.workerNodeAvailable!==false)errors.push("Node.js가 감지되었거나 사전 점검에 감지 결과가 없습니다. 기본 도구 없는 환경을 별도로 확인하세요.");
  result.consistent=!errors.length;
@@ -74,6 +77,12 @@ el('folder').onchange=async event=>{
   report=next;
   el('feedback').textContent=report.consistent?"데스크톱 단독 기록 일치 · 다른 PC와 시험 환경 확인 대기":"확인 필요 · 미완료";
   for(const text of report.errors){const line=document.createElement('li');line.textContent=text;el('list').append(line)}
+  if(report.pathTools){
+   const line=document.createElement('li');
+   const names={node:"Node.js",ollama:"Ollama",openclaw:"OpenClaw",codex:"Codex",claude:"Claude"};
+   line.textContent="시험 당시 명령 경로 · "+Object.entries(report.pathTools).map(([k,v])=>names[k]+" "+(v===null?"미기록":v?"감지":"미감지")).join(" / ");
+   el('list').append(line);
+  }
   el('save').disabled=false;
  }catch{if(turn===serial)el('feedback').textContent="기록을 읽을 수 없습니다. 원본 폴더와 JSON을 확인하세요."}
 };

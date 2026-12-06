@@ -54,7 +54,13 @@ if ($ExpectedInstallerSha256 -and $ExpectedInstallerSha256 -ne $installerSha256)
 $desktopReady = $blockers.Count -eq 0
 if (!$node -and (!$DesktopOnly -or $PreflightOnly)) { $blockers += "작업 PC 도구 검증에 사용할 Node.js 실행 파일이 없습니다." }
 if ($PreflightOnly) {
+  # 실행 파일이나 npm 명령 래퍼의 존재만 확인한다. 도구 실행·계정 조회는 하지 않는다.
+  $pathTools = [ordered]@{ node = [bool]$node }
+  foreach ($tool in @("ollama", "openclaw", "codex", "claude")) {
+    $pathTools[$tool] = [bool](Get-Command -Name "$tool.exe","$tool.cmd","$tool.bat","$tool.ps1" -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1)
+  }
   $json = [pscustomobject]@{
+    pathTools = $pathTools
     stage = "preflight"; readyForDesktopTest = $desktopReady; workerNodeAvailable = [bool]$node; readyForInstallTest = ($blockers.Count -eq 0)
     installer = $resolvedInstaller; installerSha256 = $installerSha256
     expectedInstallerSha256 = $ExpectedInstallerSha256
