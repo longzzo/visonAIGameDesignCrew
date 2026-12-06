@@ -60,10 +60,13 @@
   "overrides": {
     "@xmldom/xmldom": "0.9.12",
     "extract-zip": "npm:@electron-internal/extract-zip@1.0.5",
-    "fast-uri": "3.1.6",
+    "fast-uri": "3.1.9",
     "fflate": "0.6.11",
-    "hono": "4.13.7",
+    "hono": "4.13.23",
     "js-yaml": "4.3.2",
-    "qs": "6.16.0"
+    "qs": "6.17.1",
+    "@marp-team/marp-cli": {
+      "puppeteer-core": "25.19.0"
+    }
   }
 }

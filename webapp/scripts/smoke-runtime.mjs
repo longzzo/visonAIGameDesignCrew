@@ -391,7 +391,8 @@ try {
   await assert.rejects(assetRequest({ ...sourceInput, consent: false }), /동의/);
   await assert.rejects(assetRequest({ ...sourceInput, base64: Buffer.alloc(43).toString("base64") }), /헤더/);
   asset = (await assetRequest(sourceInput)).record;
-  assert.deepEqual(Object.keys(asset.editableSources[0]).sort(), ["addedAt", "bytes", "candidateId", "name", "sha256"]);
+  assert.deepEqual(Object.keys(asset.editableSources[0]).sort(), ["addedAt", "bytes", "candidateId", "name", "psd", "sha256"]);
+  assert.deepEqual(asset.editableSources[0].psd, { state: "parsed", width: 1, height: 1, count: 0, groups: 0, layers: [] });
   assert.equal(asset.editableSources[0].bytes, psd.length);
   const assetSourceQuery = "&id=" + asset.id + "&source=" + secondRetouch;
   const downloadSource = async url => {
