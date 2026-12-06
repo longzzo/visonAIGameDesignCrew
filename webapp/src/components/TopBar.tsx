@@ -7,6 +7,7 @@ import { gateway } from "../lib/gateway";
 import { isRejection } from "../lib/kit";
 import { useVE } from "../store";
 import { LazyDevTaskPanel } from "./LazyDevTaskPanel";
+import { AcceptanceLedger } from "./AcceptanceLedger";
 import { McpPanel } from "./McpPanel";
 
 /** 사용량·비용 패널 — 토큰/호출/추정 비용 + 비용 가드(10분 호출 한도) 설정 */
@@ -132,6 +133,7 @@ export function TopBar({onLedger}:{onLedger:()=>void}) {
     return ()=>window.removeEventListener("resize",resize);
   },[]);
   const reports=()=>useVE.getState().openDocViewer("reports");
+  const [acceptanceOpen, setAcceptanceOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
@@ -284,6 +286,7 @@ export function TopBar({onLedger}:{onLedger:()=>void}) {
     ["보고서함 · 회의록과 검토 결과",reports], ["에셋 대장 · 원본과 리터치 비교",onLedger],
     ["아트 보관함 · 시안 검색",()=>useVE.getState().openDocViewer("art")],
     ...pages.map(([id,label,hint]):[string,()=>void]=>[label+" · "+hint,()=>switchView(id)]),
+    ["사내 앱 인수표 · 옵시디안 진행률과 검증 기록",()=>setAcceptanceOpen(true)],
     ["목표 · 완료 감독과 검증 기록",()=>{setGoalTarget(undefined);setGoalOpen(true)}],
     ["시스템 · AI 연결과 백업",()=>window.dispatchEvent(new CustomEvent("ve:open-readiness"))],
     ["Gemini · 이미지와 문서 검토",()=>window.dispatchEvent(new Event("ve:gemini"))],
@@ -346,6 +349,7 @@ export function TopBar({onLedger}:{onLedger:()=>void}) {
             {results.map(([label,open])=><button className="btn" key={label} onClick={()=>choose(open)}>{label}</button>)}
           </div>
         </dialog>,document.body)}
+        {acceptanceOpen && <AcceptanceLedger onClose={()=>setAcceptanceOpen(false)}/>}
         {!compact&&<>
         <button className="badge" onClick={() => { setGoalTarget(undefined); setGoalOpen(true); }} aria-label="목표 작업판" title="목표 작업판 — 범위 승인·구독 실행·검증·복구·산출물">
           🎯<span className="lbl"> 목표</span>
