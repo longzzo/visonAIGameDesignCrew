@@ -233,12 +233,11 @@ export function getSectionBody(markdown: string, headingPrefix: string): string 
 /* ── Brave 검색 키 등록 ─────────────────────────────── */
 
 export async function getBraveKeyStatus(): Promise<boolean> {
-  try {
-    const r = await fetch("/api/brave-key");
-    return (await r.json()).configured === true;
-  } catch {
-    return false;
-  }
+  const response = await fetch("/api/brave-key", { cache: "no-store" });
+  if (!response.ok) throw new Error("Brave 키 상태를 확인할 수 없습니다.");
+  const data = await response.json();
+  if (typeof data?.configured !== "boolean") throw new Error("Brave 키 상태 응답을 확인하세요.");
+  return data.configured;
 }
 
 export async function setBraveKey(key: string): Promise<void> {

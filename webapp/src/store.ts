@@ -1824,7 +1824,7 @@ export const useVE = create<VEState>()((set, get) => {
       try {
         set({ braveOk: await getBraveKeyStatus() });
       } catch {
-        /* 상태 조회 실패 시 미등록으로 간주 */
+        /* 조회 실패 시 마지막으로 확인한 상태를 유지한다. */
       }
     },
     fullMeeting: async () => {
