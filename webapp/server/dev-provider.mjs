@@ -450,7 +450,7 @@ async function executeLocalFallbackAgent({ agentId, task, signal, failures = [],
       const content = body?.message?.content || body?.response;
       const text = typeof content === "string" ? content.trim() : "";
       if (!text) throw new Error("Ollama가 빈 응답을 반환했습니다.");
-      if (directStatus && (body.done !== true || (body.done_reason != null && body.done_reason !== "stop"))) throw new Error("로컬 모델의 응답이 끝까지 생성되지 않았습니다.");
+      if (body.done !== true || (body.done_reason != null && body.done_reason !== "stop")) throw new Error("로컬 모델의 응답이 끝까지 생성되지 않았습니다.");
       if (jsonOutput) {
         try { JSON.parse(text); } catch { throw new Error("로컬 모델 응답을 요청한 JSON 형식으로 읽을 수 없습니다."); }
       }

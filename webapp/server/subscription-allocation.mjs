@@ -145,7 +145,7 @@ export async function withinModelRequest(work) {
       request.simple.lineCheck = result.lineCheck;
       if (result.lineCheck.expected !== result.lineCheck.actual) status = "failed";
     }
-    if (request.simple && result?.execution?.requestId === request.id) {
+    if (result?.execution?.requestId === request.id) {
       return { ...result, execution: { ...result.execution, requestCounts: { calls: request.next, subscriptionCalls: request.subscriptionCalls, failedCalls: request.failedCalls } } };
     }
     return result;

@@ -172,6 +172,7 @@ describe.sequential("배치가 실제 실행으로 이어지는지 검증", () =
     mocks.claude.mockRejectedValueOnce(new Error("usage limit reached"));
     const result = await runSubscriptionAgent({ agentId: "ugp", task: "개발 명세 확인" });
     expect(result.fallback).toBe(true);
+    expect(result.execution.requestCounts).toEqual({ calls: 2, subscriptionCalls: 2, failedCalls: 1 });
     const history = getRunHistory();
     expect(history[0]).toMatchObject({ provider: "codex", status: "completed", fallback: true });
     expect(history[0].requestId).toEqual(expect.any(String));
@@ -214,12 +215,29 @@ describe.sequential("배치가 실제 실행으로 이어지는지 검증", () =
   it("설치된 로컬 대체 모델을 기록하되 제안만 생성한 경우 구현 성공으로 처리하지 않는다", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
       ok: true, json: async () => url.endsWith("/api/tags") ? { models: [{ name: "qwen3.5:9b" }] }
-        : { model: "qwen3.5:9b", message: { content: "변경안만 제안합니다" }, prompt_eval_count: 10, eval_count: 4 },
+        : { model: "qwen3.5:9b", done: true, message: { content: "변경안만 제안합니다" }, prompt_eval_count: 10, eval_count: 4 },
     })));
     const result = await runLocalFallbackAgent({ agentId: "td", task: "구현 대응안", degraded: true });
     expect(result.ok).toBe(false);
     expect(getRunHistory()[0]).toMatchObject({ provider: "ollama", status: "degraded", requestedModel: "qwen3.5:9b", actualModel: "qwen3.5:9b" });
   });
+
+  it.each([{ done: false }, { done: true, done_reason: "length" }, {}])(
+    "구독 한도 이후 잘린 로컬 응답을 실패로 기록한다 %j", async completion => {
+      mocks.status.mockResolvedValue({ claude: { subscription: true }, codex: { subscription: false } });
+      mocks.claude.mockRejectedValueOnce(new Error("usage limit reached"));
+      setSubscriptionSettings({ localFallbackEnabled: true, apiFallbackEnabled: false });
+      const fetchMock = vi.fn(async (url: string) => ({
+        ok: true, json: async () => url.endsWith("/api/tags") ? { models: [{ name: "qwen3.5:4b" }] }
+          : { model: "qwen3.5:4b", message: { content: "중간 출력" }, ...completion },
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(runSubscriptionAgent({ agentId: "ugp", task: "작업 명세 검토" })).rejects.toThrow("[AI_PAUSED]");
+      expect(getRunHistory().map(row => [row.provider, row.status])).toEqual([["ollama","failed"],["claude","failed"]]);
+      expect(fetchMock.mock.calls.map(([url])=>new URL(url).pathname)).toEqual(["/api/tags","/api/chat"]);
+      expect(mocks.start).not.toHaveBeenCalled();
+    }
+  );
 
   it("기본 구독 모드는 키·Ollama 없이 실행하며 모두 실패하면 추가 호출 없이 중지한다", async () => {
     const fetchMock = vi.fn();
